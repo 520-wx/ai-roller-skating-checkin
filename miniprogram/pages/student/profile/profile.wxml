@@ -1,0 +1,63 @@
+﻿<view class="container">
+  <view class="profile-section">
+    <view class="profile-main">
+      <view class="avatar" bindtap="changeAvatar">
+        <image src="{{userInfo.avatarUrl || '/images/avatar.png'}}" mode="aspectFill"></image>
+      </view>
+      <view class="profile-info">
+        <text class="name">{{userInfo.name || '未设置'}}</text>
+        <view class="profile-tags">
+          <text class="role">{{displayRole}}</text>
+          <text class="level" wx:if="{{userInfo.level}}">Lv.{{userInfo.level}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="stats-section">
+      <view class="stat-item">
+        <text class="stat-value">{{userInfo.totalCheckins || 0}}</text>
+        <text class="stat-label">总打卡</text>
+      </view>
+      <view class="stat-item">
+        <text class="stat-value">{{userInfo.continuousDays || 0}}</text>
+        <text class="stat-label">连续打卡</text>
+      </view>
+      <view class="stat-item">
+        <text class="stat-value">{{userInfo.courseCount || 0}}</text>
+        <text class="stat-label">已报课程</text>
+      </view>
+      <view class="stat-item">
+        <text class="stat-value flower-value">🌸{{userInfo.totalFlowers || 0}}</text>
+        <text class="stat-label">累计小红花</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="basic-info">
+    <view class="info-row" bindtap="editProfile">
+      <text class="info-label">昵称</text>
+      <view class="info-right">
+        <text class="info-value">{{userInfo.name || '未设置'}}</text>
+      </view>
+    </view>
+
+    <view class="info-row" bindtap="editPhone">
+      <text class="info-label">手机号</text>
+      <view class="info-right">
+        <text class="info-value">{{userInfo.phone || '未设置'}}</text>
+      </view>
+    </view>
+
+    <view class="info-row">
+      <text class="info-label">加入时间</text>
+      <view class="info-right">
+        <text class="info-value">{{userInfo.joinDate || '未设置'}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="action-section">
+    <button bindtap="editProfile" class="edit-btn">编辑个人信息</button>
+    <button bindtap="logout" class="logout-btn">退出登录</button>
+  </view>
+</view>

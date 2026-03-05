@@ -1,0 +1,88 @@
+﻿<view class="container">
+  <view class="forum-top-fixed">
+    <view class="forum-notice">
+      <view class="forum-notice-marquee">
+        <text class="forum-notice-marquee-text">倡导和谐交流，文明发言 · 倡导和谐交流，文明发言 ·</text>
+      </view>
+    </view>
+    <view class="header-section">
+      <input placeholder="搜索帖子" bindinput="bindSearchInput" class="search-input"/>
+      <button bindtap="addPost" class="add-btn">{{activeTab === 'video' ? '+ 发布视频' : '+ 发布帖子'}}</button>
+    </view>
+    <view class="module-tabs">
+      <view class="module-tab {{activeTab === 'post' ? 'active' : ''}}" data-tab="post" bindtap="switchTab">帖子</view>
+      <view class="module-tab {{activeTab === 'video' ? 'active' : ''}}" data-tab="video" bindtap="switchTab">视频</view>
+    </view>
+  </view>
+
+  <scroll-view class="post-scroll" scroll-y="{{true}}">
+    <view wx:if="{{activeTab === 'video'}}" class="video-list">
+      <view wx:for="{{posts}}" wx:key="id" class="video-item">
+        <video
+          wx:if="{{item.videoSrc || item.videoFileId}}"
+          id="video_{{item.id}}"
+          class="video-player"
+          src="{{item.videoSrc || item.videoFileId}}"
+          controls
+          objectFit="cover"
+          show-fullscreen-btn="{{true}}"
+          show-play-btn="{{true}}"
+          show-center-play-btn="{{true}}"
+          enable-play-gesture="{{true}}"
+          vslide-gesture="{{true}}"
+          vslide-gesture-in-fullscreen="{{true}}"
+          data-id="{{item.id}}"
+          binderror="handleVideoError"
+        ></video>
+        <view wx:else class="video-failed">视频加载失败</view>
+        <view class="video-meta">
+          <text class="video-title">{{item.title}}</text>
+          <text class="video-author">{{item.author.name}} 路 {{item.time}}</text>
+        </view>
+        <view class="video-actions">
+          <view class="video-fullscreen-btn" data-id="{{item.id}}" bindtap="enterVideoFullScreen">全屏播放</view>
+          <view
+            class="video-ai-btn"
+            data-file-id="{{item.videoFileId}}"
+            data-video-src="{{item.videoSrc}}"
+            bindtap="goToAiAnalyze"
+          >AI动作分析</view>
+          <navigator url="/pages/student/community/detail/detail?id={{item.id}}" class="video-detail-btn">查看详情</navigator>
+        </view>
+      </view>
+    </view>
+
+    <view wx:else class="post-list">
+      <view wx:for="{{posts}}" wx:key="id" class="post-item">
+        <navigator url="/pages/student/community/detail/detail?id={{item.id}}" class="post-link">
+          <view class="post-header">
+            <view class="post-author">
+              <image src="{{item.author.avatarUrl || '../../../../images/icons/customer-service.svg'}}" mode="aspectFill" class="author-avatar"></image>
+              <text class="author-name">{{item.author.name}}</text>
+            </view>
+            <text class="post-time">{{item.time}}</text>
+          </view>
+          <text class="post-title">{{item.title}}</text>
+          <text class="post-content">{{item.content}}</text>
+          <image wx:if="{{item.previewImage}}" class="post-media-preview" src="{{item.previewImage}}" mode="aspectFill" data-id="{{item.id}}" binderror="handlePreviewImageError"></image>
+          <view wx:if="{{item.hasVideo}}" class="post-video-hint">🎥 含视频</view>
+          <view class="post-footer">
+            <view class="post-stats">
+              <text class="stat-item">👍 {{item.likes}}</text>
+              <text class="stat-item">💬 {{item.comments}}</text>
+              <text class="stat-item">👀 {{item.views}}</text>
+            </view>
+            <text class="post-tag">{{item.tag}}</text>
+          </view>
+        </navigator>
+      </view>
+    </view>
+
+    <view wx:if="{{posts.length === 0}}" class="empty-state">
+      <text class="empty-icon">🫥</text>
+      <text class="empty-text">{{activeTab === 'video' ? '暂无视频帖子' : '暂无帖子'}}</text>
+      <text class="empty-tip">{{activeTab === 'video' ? '发一个带视频的帖子试试' : '成为第一个发帖的人吧'}}</text>
+    </view>
+  </scroll-view>
+</view>
+

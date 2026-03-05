@@ -1,0 +1,185 @@
+.container {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  box-sizing: border-box;
+  padding: 8rpx 0;
+  background-color: #f5f5f5;
+  min-height: 100vh;
+}
+
+.header-section {
+  width: 100%;
+  display: flex;
+  gap: 15rpx;
+  margin-bottom: 16rpx;
+  align-items: center;
+  padding: 0 12rpx;
+  box-sizing: border-box;
+}
+
+.search-input {
+  flex: 1;
+  height: 72rpx;
+  padding: 0 20rpx;
+  background-color: #fff;
+  border-radius: 10rpx;
+  font-size: 24rpx;
+  border: 1rpx solid #ddd;
+  box-sizing: border-box;
+}
+
+.add-btn {
+  height: 72rpx;
+  line-height: 72rpx;
+  padding: 0 28rpx;
+  background-color: #1989fa;
+  color: #fff;
+  border: none;
+  border-radius: 10rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.student-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+  padding: 0 20rpx;
+  box-sizing: border-box;
+}
+
+.student-card {
+  background-color: #fff;
+  border-radius: 12rpx;
+  padding: 12rpx 16rpx;
+  box-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.05);
+}
+
+.student-main {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  min-width: 0;
+  padding-left: 14rpx;
+  box-sizing: border-box;
+}
+
+.student-avatar {
+  width: 94rpx;
+  height: 94rpx;
+  border-radius: 50%;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.student-avatar image {
+  width: 100%;
+  height: 100%;
+}
+
+.student-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 6rpx;
+}
+
+.student-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 31rpx;
+  font-weight: 600;
+  color: #333;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.student-phone {
+  font-size: 26rpx;
+  color: #666;
+}
+
+.lesson-row {
+  margin-top: 10rpx;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.lesson-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 24rpx;
+  color: #1989fa;
+}
+
+.lesson-summary.not-set {
+  color: #f59e0b;
+}
+
+.lesson-btn {
+  margin: 0;
+  height: 52rpx;
+  line-height: 52rpx;
+  padding: 0 18rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  color: #2563eb;
+  background: #eff6ff;
+  border: 1rpx solid #bfdbfe;
+}
+
+.student-status {
+  padding: 4rpx 12rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.status-active {
+  background-color: #e8f5e9;
+  color: #07c160;
+}
+
+.status-leave {
+  background-color: #fff3cd;
+  color: #ff9500;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 100rpx 20rpx;
+  text-align: center;
+}
+
+.empty-icon {
+  font-size: 80rpx;
+  margin-bottom: 20rpx;
+}
+
+.empty-text {
+  font-size: 28rpx;
+  color: #333;
+  margin-bottom: 10rpx;
+}
+
+.empty-tip {
+  font-size: 24rpx;
+  color: #999;
+}

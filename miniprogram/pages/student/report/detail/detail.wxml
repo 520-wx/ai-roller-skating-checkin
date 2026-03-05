@@ -1,0 +1,39 @@
+<view class="container">
+  <view wx:if="{{loading}}" class="state-tip">加载中...</view>
+  <view wx:if="{{loadError}}" class="state-tip error">{{loadError}}</view>
+
+  <view wx:if="{{!loading && report}}" class="report-card">
+    <view class="report-header">
+      <text class="report-date">{{report.createdAtText}}</text>
+      <view class="report-score">总反馈</view>
+    </view>
+
+    <view class="flower-card">
+      <view class="flower-row">
+        <text class="flower-label">本次获得小红花</text>
+        <text class="flower-value">🌸{{report.studentFlowerCount}}</text>
+      </view>
+      <text wx:if="{{report.flowerIcons}}" class="flower-icons">{{report.flowerIcons}}</text>
+    </view>
+
+    <view class="report-info">
+      <view class="info-item">
+        <text class="info-label">发布教练</text>
+        <text class="info-value">{{report.coachName}}</text>
+      </view>
+      <view class="info-item">
+        <text class="info-label">覆盖人数</text>
+        <text class="info-value">{{report.studentCount}} 人</text>
+      </view>
+      <view class="info-item">
+        <text class="info-label">报告标题</text>
+        <text class="info-value">{{report.title}}</text>
+      </view>
+    </view>
+
+    <view class="report-content">
+      <text class="content-title">训练总反馈</text>
+      <text class="content-text">{{report.content}}</text>
+    </view>
+  </view>
+</view>

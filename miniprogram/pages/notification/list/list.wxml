@@ -1,0 +1,24 @@
+﻿<view class="container">
+  <view wx:if="{{loading}}" class="loading-tip">通知加载中...</view>
+  <view wx:if="{{loadError}}" class="error-tip">{{loadError}}</view>
+
+  <view wx:if="{{!loading && notifications.length > 0}}" class="list">
+    <view
+      wx:for="{{notifications}}"
+      wx:key="id"
+      class="item {{item.isBookingMessage ? 'student-booking' : ''}}"
+      data-id="{{item.id}}"
+      bindtap="tapItem"
+    >
+      <view class="student-row">
+        <text class="student-message">{{item.displayText}}</text>
+        <text class="student-arrow">></text>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{!loading && notifications.length === 0}}" class="empty">
+    <text class="empty-icon">🔔</text>
+    <text class="empty-text">暂无消息通知</text>
+  </view>
+</view>

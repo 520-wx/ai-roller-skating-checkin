@@ -1,0 +1,44 @@
+﻿<view class="container">
+  <view class="header">
+    <text class="title">历史打卡记录</text>
+  </view>
+
+  <view class="content">
+    <view wx:if="{{loading}}" class="loading">
+      <text>加载中...</text>
+    </view>
+
+    <view wx:elif="{{loadError}}" class="error">
+      <text>{{loadError}}</text>
+    </view>
+
+    <view wx:elif="{{checkins.length === 0}}" class="empty">
+      <text class="empty-icon">📝</text>
+      <text class="empty-text">暂无打卡记录</text>
+      <text class="empty-tip">完成打卡后，这里会显示历史记录</text>
+    </view>
+
+    <view wx:else class="checkin-list">
+      <view wx:for="{{checkins}}" wx:key="id" class="checkin-item">
+        <view class="checkin-header">
+          <text class="checkin-date">{{item.date}}</text>
+          <text class="checkin-status status-{{item.statusClass}}">{{item.statusText}}</text>
+        </view>
+        <view class="checkin-body">
+          <view class="checkin-info">
+            <text class="label">打卡时间：</text>
+            <text class="value">{{item.time}}</text>
+          </view>
+          <view class="checkin-info">
+            <text class="label">地点：</text>
+            <text class="value">{{item.location}}</text>
+          </view>
+          <view class="checkin-info">
+            <text class="label">备注：</text>
+            <text class="value">{{item.notes}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+</view>

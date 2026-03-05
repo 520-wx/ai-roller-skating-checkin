@@ -1,0 +1,80 @@
+.container {
+  min-height: 100vh;
+  background-color: #f5f5f5;
+  padding: 16rpx;
+  box-sizing: border-box;
+}
+
+.loading-tip,
+.error-tip {
+  padding: 16rpx;
+  border-radius: 10rpx;
+  margin-bottom: 16rpx;
+  font-size: 24rpx;
+}
+
+.loading-tip {
+  background-color: #fff;
+  color: #666;
+}
+
+.error-tip {
+  background-color: #fff2f0;
+  color: #c53030;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+}
+
+.item {
+  background-color: #fff;
+  border-radius: 12rpx;
+  padding: 20rpx;
+  box-sizing: border-box;
+}
+
+.item.student-booking {
+  background-color: #e8f3ff;
+  border: 1rpx solid #bfdbfe;
+}
+
+.student-message {
+  display: block;
+  font-size: 28rpx;
+  line-height: 1.55;
+  color: #222;
+}
+
+.student-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.student-arrow {
+  flex-shrink: 0;
+  font-size: 30rpx;
+  color: #94a3b8;
+}
+
+.empty {
+  min-height: 420rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #999;
+  gap: 10rpx;
+}
+
+.empty-icon {
+  font-size: 64rpx;
+}
+
+.empty-text {
+  font-size: 28rpx;
+}

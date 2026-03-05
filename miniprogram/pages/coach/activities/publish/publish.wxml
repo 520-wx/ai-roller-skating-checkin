@@ -1,0 +1,67 @@
+<view class="container">
+  <view class="form-card">
+    <view class="form-item">
+      <text class="label">商品标题</text>
+      <input class="input" value="{{title}}" bindinput="bindTitleInput" placeholder="{{i18n.titlePlaceholder}}" maxlength="50" />
+    </view>
+
+    <view class="form-item">
+      <text class="label">商品描述</text>
+      <textarea class="textarea" value="{{description}}" bindinput="bindDescriptionInput" placeholder="{{i18n.descPlaceholder}}" maxlength="500" />
+    </view>
+
+    <view class="form-item">
+      <text class="label">上架时间</text>
+      <view class="datetime-row">
+        <picker mode="date" value="{{startDate}}" bindchange="bindStartDateChange" class="picker">
+          <view class="picker-inner">{{startDate}}</view>
+        </picker>
+        <picker mode="time" value="{{startTime}}" bindchange="bindStartTimeChange" class="picker">
+          <view class="picker-inner">{{startTime}}</view>
+        </picker>
+      </view>
+    </view>
+
+    <view class="form-item">
+      <text class="label">下架时间</text>
+      <view class="datetime-row">
+        <picker mode="date" value="{{endDate}}" bindchange="bindEndDateChange" class="picker">
+          <view class="picker-inner">{{endDate}}</view>
+        </picker>
+        <picker mode="time" value="{{endTime}}" bindchange="bindEndTimeChange" class="picker">
+          <view class="picker-inner">{{endTime}}</view>
+        </picker>
+      </view>
+    </view>
+
+    <view class="form-item">
+      <text class="label">开售时间</text>
+      <view class="datetime-row">
+        <picker mode="date" value="{{deadlineDate}}" bindchange="bindDeadlineDateChange" class="picker">
+          <view class="picker-inner">{{deadlineDate}}</view>
+        </picker>
+        <picker mode="time" value="{{deadlineTime}}" bindchange="bindDeadlineTimeChange" class="picker">
+          <view class="picker-inner">{{deadlineTime}}</view>
+        </picker>
+      </view>
+    </view>
+
+    <view class="form-item">
+      <text class="label">库存（留空或0为不限）</text>
+      <input class="input" type="number" value="{{maxParticipants}}" bindinput="bindMaxParticipantsInput" placeholder="例如：50" />
+    </view>
+
+    <view class="form-item">
+      <text class="label">{{i18n.imageLabel}}</text>
+      <view class="image-actions">
+        <button class="image-btn" bindtap="chooseImage">{{imageTempPath ? i18n.replaceImage : i18n.addImage}}</button>
+        <button wx:if="{{imageTempPath}}" class="remove-image-btn" bindtap="removeImage">{{i18n.removeImage}}</button>
+      </view>
+      <view wx:if="{{imageTempPath}}" class="image-preview-wrap" bindtap="previewImage">
+        <image class="image-preview" src="{{imageTempPath}}" mode="aspectFill"></image>
+      </view>
+    </view>
+  </view>
+
+  <button class="submit-btn" bindtap="submitPublish" loading="{{submitting}}" disabled="{{submitting}}">{{i18n.submitButton}}</button>
+</view>

@@ -1,0 +1,86 @@
+<view class="container">
+  <view class="profile-section">
+    <view class="avatar">
+      <image src="{{coachInfo.avatarUrl || '../../../images/icons/customer-service.svg'}}" mode="aspectFill"></image>
+    </view>
+    <text class="name">{{coachInfo.name || '教练'}}</text>
+    <view class="profile-tags">
+      <text class="role">教练</text>
+      <text class="level" wx:if="{{coachInfo.levelLabel}}">{{coachInfo.levelLabel}}</text>
+    </view>
+    <text class="coach-cheer">辛苦了教练</text>
+  </view>
+
+  <view class="stats-section">
+    <view class="stat-card">
+      <text class="stat-value">{{stats.studentCount}}</text>
+      <text class="stat-label">学生数量</text>
+    </view>
+    <view class="stat-card">
+      <text class="stat-value">{{stats.todayCheckins}}</text>
+      <text class="stat-label">今日打卡</text>
+    </view>
+  </view>
+
+  <view class="action-section">
+    <navigator url="/pages/coach/students/list/list" class="action-card">
+      <view class="action-icon">👨‍🎓</view>
+      <text class="action-text">我的学生</text>
+    </navigator>
+
+    <navigator url="/pages/coach/activities/list/list" class="action-card">
+      <view class="action-icon">📸</view>
+      <text class="action-text">商品发布</text>
+    </navigator>
+
+    <view class="action-card" bindtap="goToScheduleManage">
+      <view class="action-icon">📅</view>
+      <text class="action-text">课表</text>
+    </view>
+
+    <navigator url="/pages/coach/community/manage/manage" class="action-card">
+      <view class="action-icon">📣</view>
+      <text class="action-text">社区论坛</text>
+    </navigator>
+
+    <navigator url="/pages/coach/report/list/list" class="action-card">
+      <view class="action-icon">📄</view>
+      <text class="action-text">训练报告</text>
+    </navigator>
+
+    <view class="action-card" bindtap="goToNotificationList">
+      <view class="action-icon">🔔</view>
+      <view class="notify-row">
+        <text class="action-text">消息通知</text>
+        <text wx:if="{{unreadNotificationCount > 0}}" class="notify-badge">{{unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}}</text>
+      </view>
+    </view>
+
+    <navigator url="/pages/coach/profile/profile" class="action-card">
+      <view class="action-icon">🧗</view>
+      <text class="action-text">我的</text>
+    </navigator>
+  </view>
+
+  <view class="recent-activities">
+    <view class="section-nav" bindtap="goToActivityList">
+      <text class="section-title">近期商品</text>
+      <view class="section-nav-right">
+        <text class="section-more">{{hasMoreActivities ? '查看更多' : '查看全部'}}</text>
+        <text class="section-arrow">></text>
+      </view>
+    </view>
+
+    <view wx:for="{{recentActivities}}" wx:key="id" class="activity-item">
+      <view class="activity-icon">{{item.icon}}</view>
+      <view class="activity-content">
+        <text class="activity-text">{{item.text}}</text>
+        <text class="activity-time">{{item.time}}</text>
+      </view>
+    </view>
+
+    <view wx:if="{{recentActivities.length === 0}}" class="activity-empty">
+      <text class="activity-empty-text">暂无商品记录</text>
+    </view>
+  </view>
+</view>

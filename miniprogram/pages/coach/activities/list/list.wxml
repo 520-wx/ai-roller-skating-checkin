@@ -1,0 +1,41 @@
+<view class="container">
+  <view class="header-card">
+    <input class="search-input" placeholder="{{i18n.searchPlaceholder}}" bindinput="bindSearchInput" />
+    <button class="publish-btn" bindtap="goPublish">+ {{i18n.addButton}}</button>
+  </view>
+
+  <view class="summary-card">
+    <text class="summary-title">{{i18n.summaryTitle}}</text>
+    <text class="summary-count">{{total}} {{i18n.summaryUnit}}</text>
+  </view>
+
+  <view class="filter-bar">
+    <picker bindchange="bindStatusChange" range="{{statusOptions}}" value="{{statusIndex}}">
+      <view class="filter-picker">{{statusOptions[statusIndex]}}</view>
+    </picker>
+  </view>
+
+  <view wx:if="{{loadError}}" class="error-tip">{{loadError}}</view>
+
+  <view class="activity-list">
+    <view wx:for="{{filteredActivities}}" wx:key="id" class="activity-item">
+      <image wx:if="{{item.imageUrl}}" class="activity-image" src="{{item.imageUrl}}" mode="aspectFill"></image>
+      <view class="activity-header">
+        <text class="activity-title">{{item.title}}</text>
+        <text class="activity-status status-{{item.statusKey}}">{{item.statusText}}</text>
+      </view>
+      <text class="activity-desc">{{item.description}}</text>
+      <view class="activity-meta">{{i18n.locationPrefix}}: {{item.location}}</view>
+      <view class="activity-meta">{{i18n.timePrefix}}: {{item.startAt}} - {{item.endAt}}</view>
+      <view class="activity-meta">{{i18n.capacityPrefix}}: {{item.capacityText}}</view>
+    </view>
+  </view>
+
+  <view wx:if="{{!loading && filteredActivities.length === 0 && !loadError}}" class="empty-state">
+    <text class="empty-text">{{i18n.emptyText}}</text>
+    <text class="empty-tip">{{i18n.emptyTip}}</text>
+  </view>
+
+  <view wx:if="{{loading}}" class="loading-tip">{{i18n.loadingText}}</view>
+  <view wx:if="{{!loading && !hasMore && filteredActivities.length > 0}}" class="loading-tip">{{i18n.noMoreText}}</view>
+</view>

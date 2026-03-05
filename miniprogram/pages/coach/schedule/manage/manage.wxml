@@ -1,0 +1,83 @@
+<view class="container">
+  <view class="card">
+    <text class="card-title">发布课表</text>
+
+    <picker mode="date" value="{{form.date}}" bindchange="onDateChange">
+      <view class="input-row">
+        <text class="input-label">日期</text>
+        <text class="input-value {{form.date ? '' : 'placeholder'}}">{{form.date || '请选择日期'}}</text>
+      </view>
+    </picker>
+
+    <view class="time-row">
+      <picker class="time-picker" mode="time" value="{{form.startTime}}" bindchange="onStartTimeChange">
+        <view class="input-row">
+          <text class="input-label">开始</text>
+          <text class="input-value {{form.startTime ? '' : 'placeholder'}}">{{form.startTime || '开始时间'}}</text>
+        </view>
+      </picker>
+      <picker class="time-picker" mode="time" value="{{form.endTime}}" bindchange="onEndTimeChange">
+        <view class="input-row">
+          <text class="input-label">结束</text>
+          <text class="input-value {{form.endTime ? '' : 'placeholder'}}">{{form.endTime || '结束时间'}}</text>
+        </view>
+      </picker>
+    </view>
+
+    <input
+      class="text-input"
+      maxlength="40"
+      value="{{form.title}}"
+      bindinput="onTitleInput"
+      placeholder="课表标题（如：速度课）"
+    />
+
+    <textarea
+      class="notes-input"
+      maxlength="300"
+      value="{{form.notes}}"
+      bindinput="onNotesInput"
+      placeholder="补充说明（可选）"
+    />
+
+    <button class="submit-btn" bindtap="onCreateSlot" loading="{{creating}}" disabled="{{creating || generatingWeekly}}">
+      {{creating ? '发布中...' : '发布课表'}}
+    </button>
+
+    <button class="weekly-btn" bindtap="onGenerateWeeklySlots" loading="{{generatingWeekly}}" disabled="{{generatingWeekly || creating}}">
+      {{generatingWeekly ? '生成中...' : '一键生成本周课表'}}
+    </button>
+    <text class="weekly-tip">
+      固定模板：周二/周四/周五 18:50-20:30；周六 10:00-11:30、18:50-20:30；周日 15:00-16:30、18:50-20:30
+    </text>
+  </view>
+
+  <view class="list-head">
+    <text class="list-title">我的课表</text>
+    <button class="refresh-btn" bindtap="loadSlots" loading="{{loading}}" disabled="{{loading}}">刷新</button>
+  </view>
+
+  <view wx:if="{{loading}}" class="state-tip">加载中...</view>
+  <view wx:if="{{loadError}}" class="state-tip error">{{loadError}}</view>
+  <view wx:if="{{!loading && !loadError && slots.length === 0}}" class="state-tip">暂未发布课表</view>
+
+  <view wx:if="{{!loading && slots.length > 0}}" class="slot-list">
+    <view wx:for="{{slots}}" wx:key="id" class="slot-item">
+      <view class="slot-top">
+        <text class="slot-title">{{item.title}}</text>
+        <text class="slot-status status-{{item.statusClass}}">{{item.statusText}}</text>
+      </view>
+      <text class="slot-line">{{item.date}} {{item.startTime}}-{{item.endTime}}</text>
+      <text class="slot-line">预约人数：{{item.bookedCount}}</text>
+      <text wx:if="{{item.notes}}" class="slot-notes">{{item.notes}}</text>
+      <button
+        wx:if="{{item.canCancel}}"
+        class="cancel-btn"
+        data-id="{{item.id}}"
+        bindtap="onCancelSlot"
+      >
+        取消该课表
+      </button>
+    </view>
+  </view>
+</view>

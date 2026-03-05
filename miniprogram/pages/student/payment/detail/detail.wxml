@@ -1,0 +1,20 @@
+<view class="container" wx:if="{{course}}">
+  <view class="course-card">
+    <image src="{{course.imageUrl || '../../../../images/arrow.svg'}}" mode="aspectFill" class="course-image"></image>
+    <view class="course-info">
+      <text class="course-title">{{course.title}}</text>
+      <text class="course-description">{{course.description}}</text>
+      <view class="course-meta">
+        <text class="course-time">课程时间：{{course.startTime}} 至 {{course.endTime}}</text>
+        <text class="course-status status-{{course.status}}">{{course.status === 'active' ? '报名中' : '已结束'}}</text>
+      </view>
+    </view>
+  </view>
+
+  <payment-enroll course="{{course}}" bind:enroll="handleEnrollSuccess" />
+</view>
+
+<view class="empty-state" wx:else>
+  <text class="empty-text">课程信息加载失败</text>
+</view>
+

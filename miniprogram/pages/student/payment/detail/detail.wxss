@@ -1,0 +1,75 @@
+.container {
+  padding: 24rpx;
+  background-color: #f6f6f6;
+  min-height: 100vh;
+  box-sizing: border-box;
+}
+
+.course-card {
+  background-color: #fff;
+  border-radius: 16rpx;
+  overflow: hidden;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.04);
+}
+
+.course-image {
+  width: 100%;
+  height: 320rpx;
+  background-color: #eee;
+}
+
+.course-info {
+  padding: 24rpx;
+}
+
+.course-title {
+  font-size: 34rpx;
+  font-weight: 600;
+  color: #111;
+  margin-bottom: 12rpx;
+}
+
+.course-description {
+  font-size: 26rpx;
+  color: #555;
+  line-height: 1.7;
+  margin-bottom: 16rpx;
+}
+
+.course-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+
+.course-time {
+  font-size: 24rpx;
+  color: #888;
+}
+
+.course-status {
+  font-size: 24rpx;
+  align-self: flex-start;
+  padding: 4rpx 16rpx;
+  border-radius: 999rpx;
+}
+
+.status-active {
+  background-color: #e6f9ec;
+  color: #16a34a;
+}
+
+.status-ended {
+  background-color: #f3f4f6;
+  color: #9ca3af;
+}
+
+.empty-state {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28rpx;
+  color: #999;
+}
+

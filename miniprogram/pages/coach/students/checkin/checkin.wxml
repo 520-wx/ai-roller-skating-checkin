@@ -1,0 +1,39 @@
+<view class="container">
+  <view class="header-section">
+    <text class="student-name">{{studentInfo.name}}</text>
+    <picker mode="date" bindchange="bindDateChange" value="{{selectedDate}}" start="{{startDate}}" end="{{endDate}}" class="date-picker">
+      <view class="picker-text">
+        {{selectedDate}}
+      </view>
+    </picker>
+  </view>
+
+  <view class="checkin-list">
+    <view wx:for="{{checkins}}" wx:key="id" class="checkin-item">
+      <view class="checkin-header">
+        <text class="checkin-date">{{item.date}}</text>
+        <text class="checkin-time">{{item.time}}</text>
+      </view>
+      <view class="checkin-status">
+        <view class="status-icon {{item.status === 'completed' ? 'checked' : 'unchecked'}}">
+          {{item.status === 'completed' ? '✓' : '○'}}
+        </view>
+        <text class="status-text">{{item.status === 'completed' ? '已打卡' : '未打卡'}}</text>
+      </view>
+      <view class="checkin-actions">
+        <button bindtap="addRemark" data-id="{{item.id}}" class="action-btn">添加备注</button>
+        <button bindtap="confirmAbnormal" data-id="{{item.id}}" class="action-btn" wx:if="item.status === 'abnormal'">确认异常</button>
+      </view>
+      <view class="checkin-remark" wx:if="item.remark">
+        <text class="remark-label">备注：</text>
+        <text class="remark-text">{{item.remark}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="checkins.length === 0" class="empty-state">
+    <text class="empty-icon">📅</text>
+    <text class="empty-text">暂无打卡记录</text>
+    <text class="empty-tip">学生完成打卡后，这里会显示打卡记录</text>
+  </view>
+</view>

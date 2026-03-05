@@ -1,0 +1,38 @@
+<view class="container">
+  <view class="logo">
+    <text class="logo-text">轮滑训练打卡</text>
+  </view>
+
+  <view class="login-form">
+    <view class="form-group">
+      <input
+        placeholder="请输入手机号"
+        type="number"
+        maxlength="11"
+        value="{{phone}}"
+        bindinput="bindPhoneInput"
+        class="input"
+      />
+    </view>
+    <view class="form-group">
+      <input
+        placeholder="请输入密码（可选）"
+        password
+        value="{{password}}"
+        bindinput="bindPasswordInput"
+        class="input"
+      />
+    </view>
+
+    <button bindtap="loginWithPassword" class="login-btn" loading="{{submitting}}" disabled="{{submitting}}">
+      账号密码登录
+    </button>
+    <button bindtap="loginWithWechat" class="wechat-btn" loading="{{submitting}}" disabled="{{submitting}}">
+      微信授权登录
+    </button>
+  </view>
+
+  <view class="role-tip">
+    <text>微信登录可不填手机号，默认普通用户；后续绑定手机号再分配</text>
+  </view>
+</view>

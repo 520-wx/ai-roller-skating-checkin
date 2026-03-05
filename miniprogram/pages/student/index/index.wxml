@@ -1,0 +1,72 @@
+﻿<view class="page">
+  <view class="hero-card">
+    <view class="hero-header">
+      <view class="hero-texts">
+        <text class="hero-title">Hello~同学</text>
+        <text class="hero-subtitle">坚持训练，今天也在进步</text>
+      </view>
+      <view class="status-chip status-{{isCheckedIn ? 'completed' : 'pending'}}">
+        {{isCheckedIn ? '已完成' : '未完成'}}
+      </view>
+    </view>
+    <view wx:if="{{loadError}}" class="hero-error">{{loadError}}</view>
+  </view>
+
+  <view class="panel action-panel">
+    <text class="panel-title">快捷入口</text>
+    <view class="action-list">
+      <navigator url="/pages/student/checkin/checkin" class="action-item primary">
+        <text class="action-icon">📝</text>
+        <text class="action-label">今日打卡</text>
+      </navigator>
+
+      <navigator url="/pages/student/history/history" class="action-item">
+        <text class="action-icon">📚</text>
+        <text class="action-label">历史记录</text>
+      </navigator>
+
+      <navigator url="/pages/student/ai/analyze/analyze" class="action-item">
+        <text class="action-icon">🎥</text>
+        <text class="action-label">动作分析</text>
+      </navigator>
+
+      <navigator url="/pages/student/schedule/list/list" class="action-item">
+        <text class="action-icon">📅</text>
+        <text class="action-label">课表</text>
+      </navigator>
+
+      <navigator url="/pages/student/report/list/list" class="action-item">
+        <text class="action-icon">📊</text>
+        <text class="action-label">训练报告</text>
+      </navigator>
+
+      <view class="action-item" bindtap="goToNotificationList">
+        <view class="action-top">
+          <text class="action-icon">🔔</text>
+          <text wx:if="{{unreadNotificationCount > 0}}" class="notify-badge">{{unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}}</text>
+        </view>
+        <text class="action-label">消息通知</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="panel training-panel">
+    <view class="training-header" bindtap="goToTrainingPlanIndex">
+      <text class="panel-title">近期训练计划</text>
+      <view class="training-more">
+        <text class="training-more-text">查看全部</text>
+        <text class="training-more-arrow">></text>
+      </view>
+    </view>
+    <view wx:if="{{trainingPlans.length > 0}}" class="training-list">
+      <view wx:for="{{trainingPlans}}" wx:key="id" class="training-item">
+        <text class="training-date">{{item.trainingDate}}</text>
+        <view class="training-right">
+          <text class="training-content">{{item.trainingType}}</text>
+          <text class="training-status status-{{item.statusClass}}">{{item.statusText}}</text>
+        </view>
+      </view>
+    </view>
+    <view wx:else class="training-empty">教练暂未发布训练任务</view>
+  </view>
+</view>

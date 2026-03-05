@@ -1,0 +1,12 @@
+{
+  "name": "keypointInfer",
+  "version": "1.0.0",
+  "description": "Mock keypoint inference endpoint for skating action analysis",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"no test specified\""
+  },
+  "dependencies": {
+    "wx-server-sdk": "~2.4.0"
+  }
+}

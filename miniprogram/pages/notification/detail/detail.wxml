@@ -1,0 +1,8 @@
+﻿<view class="container">
+  <view class="card">
+    <text class="title">{{title}}</text>
+    <text wx:if="{{timeText}}" class="time">{{timeText}}</text>
+    <text class="content">{{content || '暂无详情'}}</text>
+  </view>
+</view>
+

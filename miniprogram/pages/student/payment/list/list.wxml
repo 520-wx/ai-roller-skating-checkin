@@ -1,0 +1,34 @@
+﻿<view class="container">
+  <view class="header-section">
+    <input placeholder="{{i18n.searchPlaceholder}}" bindinput="bindSearchInput" class="search-input" />
+    <picker bindchange="bindFilterChange" range="{{filterOptions}}" value="{{filterIndex}}" class="filter-picker">
+      <view class="picker-text">{{filterOptions[filterIndex]}}</view>
+    </picker>
+  </view>
+
+  <view wx:if="{{loadError}}" class="error-tip">{{loadError}}</view>
+
+  <view class="activity-list">
+    <view wx:for="{{activities}}" wx:key="id" class="activity-item">
+      <image wx:if="{{item.imageUrl}}" class="activity-image" src="{{item.imageUrl}}" mode="aspectFill"></image>
+      <view class="activity-header">
+        <text class="activity-title">{{item.title}}</text>
+        <text class="activity-status status-{{item.statusKey}}">{{item.statusText}}</text>
+      </view>
+      <text class="activity-description">{{item.description}}</text>
+      <view class="activity-meta">{{i18n.timePrefix}}: {{item.startAt}} - {{item.endAt}}</view>
+      <view class="activity-meta">{{i18n.locationPrefix}}: {{item.location}}</view>
+      <view class="activity-footer">
+        <text class="activity-capacity">{{i18n.capacityPrefix}}: {{item.capacityText}}</text>
+        <button bindtap="enrollActivity" class="enroll-btn">立即购买</button>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{!loading && activities.length === 0 && !loadError}}" class="empty-state">
+    <text class="empty-icon">🎯</text>
+    <text class="empty-text">{{i18n.emptyTitle}}</text>
+    <text class="empty-tip">{{i18n.emptyTip}}</text>
+  </view>
+</view>
+

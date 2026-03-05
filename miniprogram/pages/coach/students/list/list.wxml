@@ -1,0 +1,50 @@
+<view class="container">
+  <view class="header-section">
+    <input placeholder="{{i18n.searchPlaceholder}}" bindinput="bindSearchInput" class="search-input" />
+    <button bindtap="addStudent" class="add-btn">+ {{i18n.addStudent}}</button>
+  </view>
+
+  <view wx:if="{{loading}}" class="empty-state">
+    <text class="empty-text">{{i18n.loadingStudents}}</text>
+  </view>
+
+  <view wx:elif="{{loadError}}" class="empty-state">
+    <text class="empty-text">{{loadError}}</text>
+  </view>
+
+  <view wx:elif="{{students.length > 0}}" class="student-list">
+    <view wx:for="{{students}}" wx:key="id" class="student-card">
+      <view class="student-main">
+        <view class="student-avatar">
+          <image src="{{item.avatarUrl || '../../../../images/icons/customer-service.svg'}}" mode="aspectFill"></image>
+        </view>
+        <view class="student-info">
+          <view class="name-row">
+            <text class="student-name">{{item.name}}</text>
+            <text class="student-status status-{{item.status}}">{{item.statusText}}</text>
+          </view>
+          <text class="student-phone">{{item.phone}}</text>
+          <view class="lesson-row">
+            <text class="lesson-summary {{item.lessonConfigured ? '' : 'not-set'}}">{{item.lessonSummary}}</text>
+            <button
+              class="lesson-btn"
+              data-id="{{item.id}}"
+              data-name="{{item.name}}"
+              data-total="{{item.lessonTotal}}"
+              data-remaining="{{item.lessonRemaining}}"
+              bindtap="onSetLessonQuota"
+            >
+              设置总课时
+            </button>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view wx:else class="empty-state">
+    <text class="empty-icon">{{i18n.emptyIcon}}</text>
+    <text class="empty-text">{{i18n.emptyNoStudent}}</text>
+    <text class="empty-tip">{{i18n.emptyTip}}</text>
+  </view>
+</view>

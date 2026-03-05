@@ -1,0 +1,37 @@
+<view class="container">
+  <view wx:if="{{loading}}" class="empty-state">
+    <text class="empty-text">加载中...</text>
+  </view>
+
+  <view wx:if="{{loadError}}" class="empty-state">
+    <text class="empty-text">{{loadError}}</text>
+  </view>
+
+  <view wx:if="{{!loading && !loadError && reports.length > 0}}" class="report-list">
+    <view wx:for="{{reports}}" wx:key="id" class="report-item">
+      <navigator url="/pages/student/report/detail/detail?id={{item.id}}" class="report-link">
+        <view class="report-header">
+          <text class="report-date">{{item.createdDate}}</text>
+          <view class="header-right">
+            <text class="flower-badge">{{item.flowerText}}</text>
+            <text class="report-status">总反馈</text>
+          </view>
+        </view>
+        <view class="report-content">
+          <text class="report-type">{{item.title}}</text>
+          <text class="report-time">覆盖 {{item.studentCount}} 名学生</text>
+        </view>
+        <view class="report-footer">
+          <text class="report-coach">{{item.coachName}}</text>
+          <text class="report-preview">{{item.contentPreview}}</text>
+        </view>
+      </navigator>
+    </view>
+  </view>
+
+  <view wx:if="{{!loading && !loadError && reports.length === 0}}" class="empty-state">
+    <text class="empty-icon">📑</text>
+    <text class="empty-text">暂无训练报告</text>
+    <text class="empty-tip">教练发布总反馈后会显示在这里</text>
+  </view>
+</view>

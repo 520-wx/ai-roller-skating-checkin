@@ -1,0 +1,62 @@
+<view class="container">
+  <view class="section-head">
+    <text class="section-title">可预约课表</text>
+    <button class="refresh-btn" bindtap="loadAll" loading="{{loading}}" disabled="{{loading}}">刷新</button>
+  </view>
+
+  <view class="lesson-card {{lessonPackage.enabled ? '' : 'warn'}}">
+    <text class="lesson-label">课时余额</text>
+    <text wx:if="{{lessonPackage.enabled}}" class="lesson-value">
+      剩余 {{lessonPackage.remainingLessons}} / 总 {{lessonPackage.totalLessons}}
+    </text>
+    <text wx:else class="lesson-value">未设置课时，请联系教练</text>
+  </view>
+
+  <view wx:if="{{loading}}" class="state-tip">加载中...</view>
+  <view wx:if="{{loadError}}" class="state-tip error">{{loadError}}</view>
+  <view wx:if="{{!loading && !loadError && slots.length === 0}}" class="state-tip">暂无可预约课表</view>
+
+  <view wx:if="{{!loading && slots.length > 0}}" class="slot-list">
+    <view wx:for="{{slots}}" wx:key="id" class="slot-item">
+      <view class="slot-top">
+        <text class="slot-title">{{item.title}}</text>
+        <text class="slot-coach">{{item.coachName}}</text>
+      </view>
+      <text class="slot-line">{{item.date}} {{item.startTime}}-{{item.endTime}}</text>
+      <text class="slot-line">预约人数：{{item.bookedCount}}</text>
+      <text wx:if="{{item.notes}}" class="slot-notes">{{item.notes}}</text>
+      <button
+        class="book-btn {{item.canBook ? '' : 'disabled'}}"
+        data-id="{{item.id}}"
+        bindtap="onBookSlot"
+        loading="{{bookingSlotId === item.id}}"
+        disabled="{{!item.canBook || bookingSlotId === item.id}}"
+      >
+        {{item.bookBtnText}}
+      </button>
+    </view>
+  </view>
+
+  <view class="section-head second">
+    <text class="section-title">我的预约</text>
+  </view>
+
+  <view wx:if="{{!loading && bookings.length === 0}}" class="state-tip">暂未预约课表</view>
+
+  <view wx:if="{{bookings.length > 0}}" class="booking-list">
+    <view wx:for="{{bookings}}" wx:key="id" class="booking-item">
+      <text class="booking-title">{{item.title}}</text>
+      <text class="booking-line">{{item.date}} {{item.startTime}}-{{item.endTime}}</text>
+      <text class="booking-line">教练：{{item.coachName}}</text>
+      <button
+        class="cancel-btn"
+        data-id="{{item.id}}"
+        bindtap="onCancelBooking"
+        loading="{{cancelBookingId === item.id}}"
+        disabled="{{cancelBookingId === item.id}}"
+      >
+        取消预约
+      </button>
+    </view>
+  </view>
+</view>
