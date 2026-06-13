@@ -1,80 +1,172 @@
 const COLLECTION_NAME = {
-  USERS: 'users',
-  CHECKINS: 'checkins',
-  ACTIVITIES: 'activities'
+  USERS: "users",
 };
+const { hasAdminAccessInStorage, isBuiltinAdminInStorage } = require("../../../utils/permission");
+const { FEATURE_GATES } = require("../../../utils/feature-gates");
 
 const LEVEL_LABEL_BY_CODE = {
-  1: '助理',
-  2: '初级教练员',
-  3: '中级教练员',
-  4: '高级教练员'
+  1: "助理教练",
+  2: "初级教练员",
+  3: "中级教练员",
+  4: "高级教练员",
 };
 
 Page({
+  _cloudInited: false,
+  _loadAllDataPromise: null,
+  _lastLoadAllDataAt: 0,
+
   data: {
+    isAdmin: false,
+    canManageAdminAccess: false,
+    canUseSensorDebug: false,
+    canPublishSchedule: false,
     coachInfo: {
-      name: '教练',
-      avatarUrl: '',
-      levelLabel: ''
+      name: "教练",
+      avatarUrl: "",
+      levelLabel: "",
     },
     stats: {
       studentCount: 0,
-      todayCheckins: 0
+      todayCourseCount: 0,
+      notificationCount: 0,
     },
     unreadNotificationCount: 0,
-    recentActivities: [],
-    totalActivities: 0,
-    hasMoreActivities: false,
+    recentSchedules: [],
     loading: false,
-    loadError: ''
+    loadError: "",
+    aiAdviceVisible: true,
+    aiAdvice: {},
   },
 
   onLoad(options) {
-    const accountRole = String(wx.getStorageSync('accountRole') || '').toLowerCase();
-    if (accountRole === 'coach') {
-      wx.setStorageSync('userRole', 'coach');
+    const accountRole = String(wx.getStorageSync("accountRole") || "").toLowerCase();
+    if (accountRole === "admin") {
+      wx.setStorageSync("userRole", "admin");
+    } else if (accountRole === "coach") {
+      wx.setStorageSync("userRole", "coach");
     }
-    if (options.role) {
-      wx.setStorageSync('userRole', options.role);
+    if (options && options.role) {
+      wx.setStorageSync("userRole", options.role);
+    }
+
+    const isAdmin = this.isAdminAccount();
+    this.setData({
+      isAdmin,
+      canManageAdminAccess: this.canManageAdminAccess(),
+      canUseSensorDebug: this.canUseSensorDebug(),
+      canPublishSchedule: this.canPublishSchedule(),
+    });
+    this.syncNavigationTitle(isAdmin);
+
+    const app = getApp();
+    if (app && typeof app.requestScheduleBookingSubscribe === "function") {
+      app.requestScheduleBookingSubscribe({ silent: true }).catch(() => null);
     }
     this.loadAllData();
   },
 
   onShow() {
-    if (typeof this.getTabBar === 'function' && this.getTabBar()) {
-      this.getTabBar().setTabBarList();
-      this.getTabBar().setData({
-        selected: 0
-      });
+    const isAdmin = this.isAdminAccount();
+    this.setData({
+      isAdmin,
+      canManageAdminAccess: this.canManageAdminAccess(),
+      canUseSensorDebug: this.canUseSensorDebug(),
+      canPublishSchedule: this.canPublishSchedule(),
+    });
+    this.syncNavigationTitle(isAdmin);
+
+    if (Date.now() - this._lastLoadAllDataAt > 1200) {
+      this.loadAllData();
     }
-    this.loadCoachInfo();
-    this.loadNotificationUnreadCount();
+  },
+
+  goToInferenceHistory() {
+    wx.navigateTo({
+      url: "/pages/coach/inference/history/history",
+    });
   },
 
   onPullDownRefresh() {
     this.loadAllData(true);
   },
 
-  loadAllData(isPullDown) {
-    this.setData({ loading: true, loadError: '' });
+  isAdminAccount() {
+    if (isBuiltinAdminInStorage()) {
+      return true;
+    }
+    const localUserInfo = wx.getStorageSync("userInfo") || {};
+    const roleList = [
+      wx.getStorageSync("accountRole"),
+      wx.getStorageSync("userRole"),
+      localUserInfo.role,
+    ];
+    return roleList.some((role) => String(role || "").trim().toLowerCase() === "admin");
+  },
 
-    Promise.all([
-      this.loadCoachInfo(),
-      this.loadStats(),
-      this.loadRecentActivities(),
-      this.loadNotificationUnreadCount()
-    ])
+  canManageAdminAccess() {
+    return hasAdminAccessInStorage();
+  },
+
+  canUseSensorDebug() {
+    if (this.isAdminAccount()) {
+      return true;
+    }
+    const localUserInfo = wx.getStorageSync("userInfo") || {};
+    const roles = [
+      wx.getStorageSync("accountRole"),
+      wx.getStorageSync("userRole"),
+      localUserInfo.role,
+    ];
+    return roles.some((role) => String(role || "").trim().toLowerCase() === "coach");
+  },
+
+  canPublishSchedule() {
+    if (this.isAdminAccount()) {
+      return true;
+    }
+    const localUserInfo = wx.getStorageSync("userInfo") || {};
+    const roles = [
+      wx.getStorageSync("accountRole"),
+      wx.getStorageSync("userRole"),
+      localUserInfo.role,
+    ];
+    return roles.some((role) => String(role || "").trim().toLowerCase() === "coach");
+  },
+
+  syncNavigationTitle(isAdmin) {
+    if (typeof wx.setNavigationBarTitle !== "function") {
+      return;
+    }
+    wx.setNavigationBarTitle({
+      title: isAdmin ? "管理员首页" : "教练首页",
+    });
+  },
+
+  loadAllData(isPullDown) {
+    if (this._loadAllDataPromise) {
+      return this._loadAllDataPromise;
+    }
+    this._lastLoadAllDataAt = Date.now();
+    this.setData({ loading: true, loadError: "" });
+
+    const tasks = this.data.isAdmin
+      ? [this.loadCoachInfo(), this.loadStats(), this.loadNotificationUnreadCount()]
+      : [this.loadCoachInfo(), this.loadStats(), this.loadRecentSchedules(), this.loadNotificationUnreadCount()];
+
+    this._loadAllDataPromise = Promise.all(tasks)
       .catch((error) => {
-        console.error('load all coach data failed:', error);
-        this.setData({ loadError: '加载数据失败，请重试' });
+        console.error("load all coach data failed:", error);
+        this.setData({ loadError: "加载数据失败，请重试" });
       })
       .finally(() => {
         this.setData({ loading: false });
+        this._loadAllDataPromise = null;
         if (isPullDown) {
           wx.stopPullDownRefresh();
         }
       });
+    return this._loadAllDataPromise;
   },
 
   loadNotificationUnreadCount() {
@@ -83,18 +175,24 @@ Page({
     }
 
     return wx.cloud.callFunction({
-      name: 'quickstartFunctions',
+      name: "quickstartFunctions",
       data: {
-        type: 'getNotificationUnreadCount'
-      }
+        type: "getNotificationUnreadCount",
+        userId: this.getCurrentUserId(),
+        preferUserId: true,
+        expectedRole: "coach_or_admin",
+        includeTypes: ["schedule_booking", "schedule_slot_published"],
+      },
     })
       .then((res) => {
         const result = res && res.result ? res.result : {};
         if (!result.success) {
           return;
         }
+        const unreadCount = Number(result.unreadCount || 0);
         this.setData({
-          unreadNotificationCount: Number(result.unreadCount || 0)
+          unreadNotificationCount: unreadCount,
+          "stats.notificationCount": unreadCount,
         });
       })
       .catch(() => {});
@@ -104,57 +202,235 @@ Page({
     if (!wx.cloud) {
       return false;
     }
+    if (this._cloudInited) {
+      return true;
+    }
     wx.cloud.init({
       env: getApp().globalData.env,
-      traceUser: true
+      traceUser: true,
     });
+    this._cloudInited = true;
     return true;
   },
 
-  getCurrentCoachId() {
-    const userInfo = wx.getStorageSync('userInfo') || {};
-    return userInfo.id || userInfo._id || '';
+  getCurrentUserId() {
+    const userInfo = wx.getStorageSync("userInfo") || {};
+    return String(userInfo.id || userInfo._id || "").trim();
+  },
+
+  loadSharedStudentCount(db, coachIdInput) {
+    const _ = db.command;
+    const coachId = String(coachIdInput || this.getCurrentUserId() || "").trim();
+    const countCachedStudentsFallback = () => {
+      const countCacheMap = wx.getStorageSync("coachSharedStudentCountMap") || {};
+      const fallback = coachId
+        ? countCacheMap[coachId]
+        : wx.getStorageSync("coachSharedStudentCountLast");
+      return Math.max(0, Number(fallback || 0));
+    };
+    if (!coachId) {
+      return Promise.resolve(countCachedStudentsFallback());
+    }
+    return wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: {
+        type: "listCoachSharedStudents",
+        userId: coachId,
+        preferUserId: true,
+        expectedRole: "coach_or_admin",
+      },
+    })
+      .then((res) => {
+        const result = res && res.result ? res.result : {};
+        if (!result.success) {
+          throw new Error(String(result.message || "list_coach_shared_students_failed"));
+        }
+        const students = Array.isArray(result.students) ? result.students : [];
+        const map = {};
+        students.forEach((item) => {
+          const safe = item && typeof item === "object" ? item : {};
+          const role = String(safe.role || "").trim().toLowerCase();
+          const roles = Array.isArray(safe.roles) ? safe.roles : [];
+          const roleList = [role].concat(roles.map((r) => String(r || "").trim().toLowerCase()));
+          if (roleList.includes("coach") || roleList.includes("admin")) {
+            return;
+          }
+          const id = String(safe._id || safe.id || safe.openid || safe._openid || "").trim();
+          if (!id || map[id]) {
+            return;
+          }
+          map[id] = true;
+        });
+        const cloudVisibleCount = Object.keys(map).length;
+        if (cloudVisibleCount > 0) {
+          return cloudVisibleCount;
+        }
+        throw new Error("list_coach_shared_students_empty");
+      })
+      .catch((error) => {
+        console.warn("load shared student count failed, fallback to local shared query:", error);
+        const normalizeId = (value) => String(value || "").trim();
+        const normalizePhone = (value) => String(value || "").replace(/\s+/g, "");
+        const normalizeRole = (value) => String(value || "").trim().toLowerCase();
+        const mergeUniqueIds = (...inputs) => {
+          const set = new Set();
+          (inputs || []).forEach((input) => {
+            const arr = Array.isArray(input) ? input : [input];
+            arr.forEach((item) => {
+              const id = normalizeId(item);
+              if (id) {
+                set.add(id);
+              }
+            });
+          });
+          return Array.from(set);
+        };
+        const extractOwnerIds = (user) => {
+          const safe = user && typeof user === "object" ? user : {};
+          return mergeUniqueIds(
+            safe.adminOwnerId,
+            safe.adminOwnerID,
+            safe.ownerId,
+            safe.ownerID,
+            Array.isArray(safe.adminOwnerIds) ? safe.adminOwnerIds : [],
+            Array.isArray(safe.adminOwnerIDs) ? safe.adminOwnerIDs : [],
+            Array.isArray(safe.ownerIds) ? safe.ownerIds : [],
+            Array.isArray(safe.ownerIDs) ? safe.ownerIDs : []
+          );
+        };
+        const extractCoachIds = (user) => {
+          const safe = user && typeof user === "object" ? user : {};
+          return mergeUniqueIds(
+            safe.coachId,
+            safe.coachID,
+            safe.coachid,
+            safe.coachOwnerId,
+            safe.coachOwnerID,
+            safe.coachOpenId,
+            safe.coachOpenID,
+            Array.isArray(safe.coachIds) ? safe.coachIds : [],
+            Array.isArray(safe.coachIDs) ? safe.coachIDs : [],
+            Array.isArray(safe.coachids) ? safe.coachids : [],
+            Array.isArray(safe.coachOwnerIds) ? safe.coachOwnerIds : [],
+            Array.isArray(safe.coachOwnerIDs) ? safe.coachOwnerIDs : [],
+            Array.isArray(safe.coachOpenIds) ? safe.coachOpenIds : [],
+            Array.isArray(safe.coachOpenIDs) ? safe.coachOpenIDs : []
+          );
+        };
+        const isCoachOrAdmin = (user) => {
+          const role = normalizeRole(user && user.role);
+          return role === "coach" || role === "admin";
+        };
+        const fetchUserById = (id) => {
+          const safeId = normalizeId(id);
+          if (!safeId) {
+            return Promise.resolve(null);
+          }
+          return db.collection(COLLECTION_NAME.USERS).doc(safeId).get()
+            .then((res) => (res && res.data ? res.data : null))
+            .catch(() => null);
+        };
+        return fetchUserById(coachId)
+          .then((coachDoc) => {
+            const ownerIds = extractOwnerIds(coachDoc);
+            const coachKeys = mergeUniqueIds(
+              coachId,
+              normalizeId(coachDoc && coachDoc.openid),
+              normalizeId(coachDoc && coachDoc._openid),
+              normalizePhone(coachDoc && coachDoc.phone),
+              extractCoachIds(coachDoc),
+              ownerIds
+            );
+            const byCoachQuery = coachKeys.length
+              ? db.collection(COLLECTION_NAME.USERS).where(_.or([
+                { coachId: _.in(coachKeys) },
+                { coachID: _.in(coachKeys) },
+                { coachIds: _.in(coachKeys) },
+                { coachIDs: _.in(coachKeys) },
+                { coachids: _.in(coachKeys) },
+                { coachOwnerId: _.in(coachKeys) },
+                { coachOwnerID: _.in(coachKeys) },
+                { coachOwnerIds: _.in(coachKeys) },
+                { coachOwnerIDs: _.in(coachKeys) },
+                { coachOpenId: _.in(coachKeys) },
+                { coachOpenID: _.in(coachKeys) },
+                { coachOpenIds: _.in(coachKeys) },
+                { coachOpenIDs: _.in(coachKeys) },
+              ])).limit(1000).get().catch(() => ({ data: [] }))
+              : Promise.resolve({ data: [] });
+            const byOwnerQuery = ownerIds.length
+              ? db.collection(COLLECTION_NAME.USERS).where(_.or([
+                { adminOwnerId: _.in(ownerIds) },
+                { adminOwnerID: _.in(ownerIds) },
+                { adminOwnerIds: _.in(ownerIds) },
+                { adminOwnerIDs: _.in(ownerIds) },
+                { ownerId: _.in(ownerIds) },
+                { ownerID: _.in(ownerIds) },
+                { ownerIds: _.in(ownerIds) },
+                { ownerIDs: _.in(ownerIds) },
+              ])).limit(1000).get().catch(() => ({ data: [] }))
+              : Promise.resolve({ data: [] });
+            return Promise.all([byCoachQuery, byOwnerQuery]);
+          })
+          .then(([byCoachRes, byOwnerRes]) => {
+            const merged = []
+              .concat(Array.isArray(byCoachRes && byCoachRes.data) ? byCoachRes.data : [])
+              .concat(Array.isArray(byOwnerRes && byOwnerRes.data) ? byOwnerRes.data : []);
+            const map = {};
+            merged.forEach((item) => {
+              const id = normalizeId(item && (item._id || item.id || item.openid || item._openid));
+              if (!id || map[id] || isCoachOrAdmin(item)) {
+                return;
+              }
+              map[id] = true;
+            });
+            const localSharedCount = Object.keys(map).length;
+            if (localSharedCount > 0) {
+              return localSharedCount;
+            }
+            return countCachedStudentsFallback();
+          })
+          .catch(() => countCachedStudentsFallback());
+      });
   },
 
   getDefaultCoachInfo() {
     return {
-      name: '教练',
-      avatarUrl: '',
-      levelLabel: ''
+      name: "教练",
+      avatarUrl: "",
+      levelLabel: "",
     };
   },
 
   normalizeAvatarUrl(value) {
-    const raw = String(value || '').trim();
+    const raw = String(value || "").trim();
     if (!raw) {
-      return '';
+      return "";
     }
     const lower = raw.toLowerCase();
-    if (lower === 'none' || lower === 'null' || lower === 'undefined') {
-      return '';
+    if (lower === "none" || lower === "null" || lower === "undefined") {
+      return "";
     }
     if (
-      lower.includes('/__tmp__/')
-      || lower.startsWith('http://127.0.0.1')
-      || lower.startsWith('wxfile://')
-      || lower.startsWith('file://')
-      || lower.startsWith('blob:')
+      lower.includes("/__tmp__/")
+      || lower.startsWith("http://127.0.0.1")
+      || lower.startsWith("wxfile://")
+      || lower.startsWith("file://")
+      || lower.startsWith("blob:")
     ) {
-      return '';
+      return "";
     }
     return raw;
   },
 
   resolveCoachLevelLabel(level) {
-    if (typeof level === 'number' && Number.isFinite(level)) {
-      return LEVEL_LABEL_BY_CODE[level] || '';
+    if (typeof level === "number" && Number.isFinite(level)) {
+      return LEVEL_LABEL_BY_CODE[level] || "";
     }
-
-    const raw = String(level || '').trim();
+    const raw = String(level || "").trim();
     if (!raw) {
-      return '';
+      return "";
     }
-
     if (LEVEL_LABEL_BY_CODE[raw]) {
       return LEVEL_LABEL_BY_CODE[raw];
     }
@@ -162,45 +438,33 @@ Page({
       return raw;
     }
 
-    const directAlias = {
-      '助理教练': '1',
-      '初级教练': '2',
-      '中级教练': '3',
-      '高级教练': '4'
-    };
-    if (directAlias[raw]) {
-      return LEVEL_LABEL_BY_CODE[directAlias[raw]] || '';
-    }
-
-    const normalized = raw.toLowerCase().replace(/[\s_-]+/g, '');
+    const normalized = raw.toLowerCase().replace(/[\s_-]+/g, "");
     const aliasCode = {
-      assistant: '1',
-      junior: '2',
-      primary: '2',
-      intermediate: '3',
-      middle: '3',
-      senior: '4'
+      assistant: "1",
+      junior: "2",
+      primary: "2",
+      intermediate: "3",
+      middle: "3",
+      senior: "4",
     }[normalized];
-
-    return LEVEL_LABEL_BY_CODE[aliasCode] || '';
+    return LEVEL_LABEL_BY_CODE[aliasCode] || "";
   },
 
   buildCoachInfo(item) {
     const safeItem = item || {};
     return {
-      name: safeItem.name || '教练',
+      name: safeItem.name || "教练",
       avatarUrl: this.normalizeAvatarUrl(safeItem.avatarUrl),
-      levelLabel: this.resolveCoachLevelLabel(safeItem.level)
+      levelLabel: this.resolveCoachLevelLabel(safeItem.level),
     };
   },
 
-  fetchCoachById(db, coachId) {
-    if (!coachId) {
+  fetchUserById(db, userId) {
+    if (!userId) {
       return Promise.resolve(null);
     }
-
     return db.collection(COLLECTION_NAME.USERS)
-      .doc(coachId)
+      .doc(userId)
       .get()
       .then((res) => (res && res.data ? res.data : null))
       .catch(() => null);
@@ -208,7 +472,7 @@ Page({
 
   fetchAnyCoach(db) {
     return db.collection(COLLECTION_NAME.USERS)
-      .where({ role: 'coach' })
+      .where({ role: "coach" })
       .limit(1)
       .get()
       .then((res) => {
@@ -218,16 +482,16 @@ Page({
   },
 
   syncLocalCoachInfo(coachDoc) {
-    const localUserInfo = wx.getStorageSync('userInfo') || {};
+    const localUserInfo = wx.getStorageSync("userInfo") || {};
     if (!localUserInfo || (!localUserInfo.id && !localUserInfo._id)) {
       return;
     }
 
-    wx.setStorageSync('userInfo', {
+    wx.setStorageSync("userInfo", {
       ...localUserInfo,
-      name: coachDoc.name || localUserInfo.name || '',
+      name: coachDoc.name || localUserInfo.name || "",
       avatarUrl: this.normalizeAvatarUrl(coachDoc.avatarUrl) || this.normalizeAvatarUrl(localUserInfo.avatarUrl),
-      level: typeof coachDoc.level === 'undefined' ? localUserInfo.level : coachDoc.level
+      level: typeof coachDoc.level === "undefined" ? localUserInfo.level : coachDoc.level,
     });
   },
 
@@ -238,9 +502,15 @@ Page({
     }
 
     const db = wx.cloud.database();
-    const coachId = this.getCurrentCoachId();
-    const request = coachId
-      ? this.fetchCoachById(db, coachId).then((doc) => doc || this.fetchAnyCoach(db))
+    const userId = this.getCurrentUserId();
+    const request = userId
+      ? this.fetchUserById(db, userId).then((doc) => {
+        const role = String(doc && doc.role ? doc.role : "").toLowerCase();
+        if (doc && (role === "coach" || role === "admin")) {
+          return doc;
+        }
+        return this.fetchAnyCoach(db);
+      })
       : this.fetchAnyCoach(db);
 
     return Promise.resolve(request)
@@ -249,16 +519,22 @@ Page({
           this.setData({ coachInfo: this.getDefaultCoachInfo() });
           return;
         }
-
         this.setData({
-          coachInfo: this.buildCoachInfo(coachDoc)
+          coachInfo: this.buildCoachInfo(coachDoc),
         });
         this.syncLocalCoachInfo(coachDoc);
       })
       .catch((error) => {
-        console.error('load coach info failed:', error);
+        console.error("load coach info failed:", error);
         this.setData({ coachInfo: this.getDefaultCoachInfo() });
       });
+  },
+
+  getTodayText() {
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+    return `${now.getFullYear()}-${month}-${day}`;
   },
 
   loadStats() {
@@ -267,168 +543,315 @@ Page({
     }
 
     const db = wx.cloud.database();
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const tomorrow = new Date(today);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-
-    const getStudentCount = db.collection(COLLECTION_NAME.USERS)
-      .where({ role: 'student' })
-      .count()
-      .catch(() => ({ total: 0 }));
-
-    const getCheckinsCount = db.collection(COLLECTION_NAME.CHECKINS)
-      .where({
-        createdAt: {
-          $gte: today,
-          $lt: tomorrow
-        },
-        status: 'completed'
+    const coachId = this.getCurrentUserId();
+    const getStudentCount = this.loadSharedStudentCount(db, coachId).catch(() => 0);
+    const getScheduleSlots = wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: {
+        type: "listCoachScheduleSlots",
+        userId: coachId,
+        preferUserId: !!coachId,
+        expectedRole: "coach_or_admin",
+      },
+    })
+      .then((res) => {
+        const result = res && res.result ? res.result : {};
+        return result.success && Array.isArray(result.slots) ? result.slots : [];
       })
-      .count()
-      .catch(() => ({ total: 0 }));
-
-    return Promise.all([getStudentCount, getCheckinsCount])
-      .then(([studentsResult, checkinsResult]) => {
+      .catch(() => []);
+    return Promise.all([getStudentCount, getScheduleSlots])
+      .then(([studentsResult, slotsResult]) => {
+        const todayText = this.getTodayText();
+        const todayCourseCount = (Array.isArray(slotsResult) ? slotsResult : []).filter((item) => {
+          const date = String(item && item.date ? item.date : "").trim();
+          return date === todayText;
+        }).length;
         this.setData({
           stats: {
-            studentCount: studentsResult && studentsResult.total ? studentsResult.total : 0,
-            todayCheckins: checkinsResult && checkinsResult.total ? checkinsResult.total : 0
-          }
+            studentCount: Math.max(0, Number(studentsResult || 0)),
+            todayCourseCount: Math.max(0, Number(todayCourseCount || 0)),
+            notificationCount: Math.max(0, Number(this.data.unreadNotificationCount || 0)),
+          },
         });
       })
       .catch((error) => {
-        console.error('load coach stats failed:', error);
+        console.error("load coach stats failed:", error);
         this.setData({
           stats: {
             studentCount: 0,
-            todayCheckins: 0
-          }
+            todayCourseCount: 0,
+            notificationCount: Math.max(0, Number(this.data.unreadNotificationCount || 0)),
+          },
         });
       });
   },
 
-  isCoachVisibleActivity(item) {
-    const safe = item || {};
-    if (safe.visibleForCoach === false) {
-      return false;
+  formatMonthDay(dateText) {
+    const raw = String(dateText || "").trim();
+    const match = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (!match) {
+      return "待定";
     }
-
-    const relatedType = String(safe.relatedType || '').toLowerCase();
-    const relatedSource = String(safe.relatedSource || safe.source || '').toLowerCase();
-    if (relatedType === 'community_post' && relatedSource === 'admin') {
-      return false;
-    }
-
-    const text = String(safe.text || '');
-    if (relatedType === 'community_post' && text.includes('管理员发布了社区帖子')) {
-      return false;
-    }
-
-    return true;
+    return `${String(match[2]).padStart(2, "0")}.${String(match[3]).padStart(2, "0")}`;
   },
 
-  loadRecentActivities() {
+  formatWeekday(dateText) {
+    const raw = String(dateText || "").trim();
+    const match = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (!match) {
+      return "待定";
+    }
+    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const weekdayMap = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    return weekdayMap[date.getDay()] || "待定";
+  },
+
+  extractScheduleTitle(item) {
+    const safe = item || {};
+    return String(
+      safe.title
+      || safe.courseName
+      || safe.name
+      || safe.scheduleTitle
+      || "课程待定"
+    ).trim();
+  },
+
+  extractVenueText(item) {
+    const safe = item || {};
+    return String(
+      safe.venue
+      || safe.location
+      || safe.place
+      || safe.gymName
+      || safe.address
+      || "场馆待定"
+    ).trim();
+  },
+
+  buildScheduleTimestamp(dateText, timeText) {
+    const date = String(dateText || "").trim();
+    const time = String(timeText || "").trim();
+    if (!date) {
+      return NaN;
+    }
+    const dateMatch = date.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    const timeMatch = time.match(/^(\d{1,2}):(\d{1,2})$/);
+    if (!dateMatch) {
+      return NaN;
+    }
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    const hour = timeMatch ? Number(timeMatch[1]) : 0;
+    const minute = timeMatch ? Number(timeMatch[2]) : 0;
+    return new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
+  },
+
+  buildScheduleStatus(startTs, endTs) {
+    if (Number.isNaN(startTs) || Number.isNaN(endTs)) {
+      return { text: "待上课", className: "pending" };
+    }
+    const now = Date.now();
+    if (now < startTs) {
+      return { text: "待上课", className: "pending" };
+    }
+    if (now >= startTs && now <= endTs) {
+      return { text: "进行中", className: "active" };
+    }
+    return { text: "已结束", className: "completed" };
+  },
+
+  loadRecentSchedules() {
     if (!this.initCloud()) {
-      this.setData({
-        recentActivities: [],
-        totalActivities: 0,
-        hasMoreActivities: false
-      });
+      this.setData({ recentSchedules: [] });
       return Promise.resolve();
     }
 
-    const db = wx.cloud.database();
-    const previewLimit = 3;
-    const listRequest = db.collection(COLLECTION_NAME.ACTIVITIES)
-      .orderBy('createdAt', 'desc')
-      .limit(50)
-      .get();
-
-    return Promise.resolve(listRequest)
+    const currentUserId = this.getCurrentUserId();
+    return wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: {
+        type: "listCoachScheduleSlots",
+        userId: currentUserId,
+        preferUserId: !!currentUserId,
+        expectedRole: "coach_or_admin",
+        lightweight: true,
+        limit: 8,
+      },
+    })
       .then((res) => {
-        const data = res && res.data ? res.data : [];
-        const filteredData = data.filter((item) => this.isCoachVisibleActivity(item));
-        const activities = filteredData.slice(0, previewLimit).map((item) => ({
-          id: item._id || item.id,
-          icon: item.icon || '📋',
-          text: item.text || '活动',
-          time: this.formatTime(item.createdAt || item.time)
-        }));
-        const total = filteredData.length;
+        const result = res && res.result ? res.result : {};
+        if (!result.success) {
+          throw new Error(String(result.message || "list_coach_schedule_slots_failed"));
+        }
+        const slots = Array.isArray(result.slots) ? result.slots : [];
+        const cards = slots
+          .map((item) => {
+            const safe = item || {};
+            const date = String(safe.date || "").trim();
+            const startTime = String(safe.startTime || "").trim();
+            const endTime = String(safe.endTime || "").trim();
+            const endTs = this.buildScheduleTimestamp(date, endTime || startTime);
+            const startTs = this.buildScheduleTimestamp(date, startTime);
+            const statusInfo = this.buildScheduleStatus(startTs, endTs);
+            const timeRange = startTime && endTime
+              ? `${startTime}-${endTime}`
+              : (startTime || endTime || "时间待定");
+            return {
+              id: String(safe.id || safe._id || "").trim(),
+              monthDay: this.formatMonthDay(date),
+              weekday: this.formatWeekday(date),
+              scheduleTime: timeRange,
+              title: this.extractScheduleTitle(safe),
+              venue: this.extractVenueText(safe),
+              statusText: statusInfo.text,
+              statusClass: statusInfo.className,
+              sortTime: Number.isNaN(startTs) ? Number.MAX_SAFE_INTEGER : startTs,
+            };
+          })
+          .filter((item) => item.id)
+          .sort((a, b) => a.sortTime - b.sortTime);
+
+        const notEnded = cards.filter((item) => item.statusClass !== "completed");
+        const ended = cards.filter((item) => item.statusClass === "completed");
+        const ordered = notEnded.length > 0 ? notEnded.concat(ended) : cards;
         this.setData({
-          recentActivities: activities,
-          totalActivities: total,
-          hasMoreActivities: total > activities.length
+          recentSchedules: ordered.slice(0, 4),
         });
       })
       .catch((error) => {
-        console.error('load recent activities failed:', error);
+        console.error("load recent schedules failed:", error);
         this.setData({
-          recentActivities: [],
-          totalActivities: 0,
-          hasMoreActivities: false
+          recentSchedules: [],
         });
       });
-  },
-
-  goToActivityList() {
-    wx.navigateTo({
-      url: '/pages/coach/activities/list/list'
-    });
   },
 
   goToNotificationList() {
     wx.navigateTo({
-      url: '/pages/notification/list/list'
+      url: "/pages/notification/list/list?mode=coach",
+    });
+  },
+
+  goToNotificationCenter() {
+    this.goToNotificationList();
+  },
+
+  goToCommunityForum() {
+    wx.reLaunch({
+      url: "/pages/coach/community/manage/manage",
+    });
+  },
+
+  goToStudentsList() {
+    wx.navigateTo({
+      url: "/pages/coach/students/list/list",
+    });
+  },
+
+  goToProductPublish() {
+    wx.navigateTo({
+      url: "/pages/coach/activities/publish/publish",
+    });
+  },
+
+  goToSensorDebugPage() {
+    wx.navigateTo({
+      url: "/pages/coach/sensor/debug/debug",
+    });
+  },
+
+  goToActionAnalyze() {
+    wx.navigateTo({
+      url: "/pages/coach/sensor/debug/debug",
+    });
+  },
+
+  onTapCoachQR() {
+    wx.navigateTo({
+      url: "/pages/coach/qrcode/qrcode",
+    });
+  },
+
+  onTapInferenceTest() {
+    wx.navigateTo({
+      url: "/pages/coach/inference-test/inference-test",
     });
   },
 
   canManageSchedule() {
-    const localUserInfo = wx.getStorageSync('userInfo') || {};
+    const localUserInfo = wx.getStorageSync("userInfo") || {};
     const roles = [
-      wx.getStorageSync('accountRole'),
-      wx.getStorageSync('userRole'),
-      localUserInfo.role
+      wx.getStorageSync("accountRole"),
+      wx.getStorageSync("userRole"),
+      localUserInfo.role,
     ];
     return roles.some((role) => {
-      const raw = String(role || '').trim().toLowerCase();
-      return raw === 'coach' || raw === 'admin';
+      const raw = String(role || "").trim().toLowerCase();
+      return raw === "coach" || raw === "admin";
+    });
+  },
+
+  goToSchedulePublish() {
+    if (!this.canPublishSchedule()) {
+      wx.showToast({ title: "仅教练或管理员可发布课程", icon: "none" });
+      return;
+    }
+    wx.reLaunch({
+      url: "/pages/coach/schedule/manage/manage",
     });
   },
 
   goToScheduleManage() {
+    this.goToSchedulePublish();
+  },
+
+  goToScheduleBooking() {
     if (!this.canManageSchedule()) {
-      wx.showToast({ title: '学生端不能制作课表', icon: 'none' });
+      wx.showToast({ title: "当前账号无权限", icon: "none" });
       return;
     }
+    if (this._navigatingScheduleBooking) {
+      return;
+    }
+    this._navigatingScheduleBooking = true;
     wx.navigateTo({
-      url: '/pages/coach/schedule/manage/manage'
+      url: "/pages/student/schedule/list/list?view=coach",
+      complete: () => {
+        setTimeout(() => {
+          this._navigatingScheduleBooking = false;
+        }, 500);
+      },
     });
   },
 
-  formatTime(value) {
-    if (!value) {
-      return '-';
-    }
-    if (typeof value === 'string') {
-      return value;
-    }
+  goToCourseList() {
+    this.goToScheduleBooking();
+  },
 
-    let dateObj = null;
-    if (value instanceof Date) {
-      dateObj = value;
-    } else if (value && typeof value.toDate === 'function') {
-      dateObj = value.toDate();
-    } else {
-      dateObj = new Date(value);
+  goToBookedScheduleList() {
+    if (!this.canManageSchedule()) {
+      wx.showToast({ title: "当前账号无权限", icon: "none" });
+      return;
     }
+    wx.navigateTo({
+      url: "/pages/student/schedule/list/list?mode=booked&view=coach",
+    });
+  },
 
-    if (!dateObj || Number.isNaN(dateObj.getTime())) {
-      return '-';
-    }
+  goToMyScheduleBookings() {
+    this.goToBookedScheduleList();
+  },
 
-    const pad = (num) => String(num).padStart(2, '0');
-    return `${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
-  }
+  goToScheduleOverview() {
+    this.goToBookedScheduleList();
+  },
+
+  goToReportList() {
+    wx.navigateTo({
+      url: "/pages/coach/report/list/list",
+    });
+  },
 });
+

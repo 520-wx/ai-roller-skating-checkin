@@ -137,15 +137,73 @@
   background-color: #000;
 }
 
-.remove-video-btn {
+.video-file-fallback {
+  min-height: 220rpx;
+  border-radius: 12rpx;
+  border: 1rpx dashed #93c5fd;
+  background-color: #eff6ff;
+  padding: 20rpx;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8rpx;
+}
+
+.video-file-title {
+  font-size: 26rpx;
+  color: #1e3a8a;
+  font-weight: 600;
+}
+
+.video-file-name {
+  font-size: 22rpx;
+  color: #1d4ed8;
+  word-break: break-all;
+}
+
+.video-file-tip {
+  font-size: 22rpx;
+  color: #475569;
+}
+
+.video-preview-actions {
   margin-top: 12rpx;
+  display: flex;
+  gap: 12rpx;
+}
+
+.preview-video-btn,
+.remove-video-btn {
+  margin-top: 0;
+  flex: 1;
   height: 64rpx;
-  line-height: 64rpx;
+  line-height: 1;
   font-size: 24rpx;
   border-radius: 10rpx;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.preview-video-btn {
+  color: #2563eb;
+  background-color: #dbeafe;
+  border: 1rpx solid #bfdbfe;
+}
+
+.remove-video-btn {
   color: #ef4444;
   background-color: #fee2e2;
   border: 1rpx solid #fecaca;
+}
+
+.preview-video-btn::after,
+.remove-video-btn::after {
+  border: none;
 }
 
 .submit-btn {

@@ -1,307 +1,415 @@
-﻿const CHECKIN_COLLECTION = "checkins";
-const TRAINING_TASK_COLLECTION = "training_tasks";
-const USER_COLLECTION = "users";
-
 Page({
+  _cloudInited: false,
+  _refreshDataPromise: null,
+  _lastRefreshAt: 0,
+
   data: {
-    isCheckedIn: false,
-    trainingPlans: [],
+    userName: '访客',
+    isLoggedIn: false,
+    weeklyTrainingCount: 0,
+    weeklyTrainingMinutes: 0,
     unreadNotificationCount: 0,
-    loading: false,
-    loadError: "",
+    recentSchedules: [],
+    bookingModule: {
+      availableCount: 0,
+      nextSlotText: '当前暂无预约课程',
+      hasAvailable: false
+    },
+    lessonPackage: {
+      enabled: false,
+      totalLessons: 0,
+      remainingLessons: 0,
+      usedLessons: 0
+    }
   },
 
   onLoad() {
+    this.loadLocalUserName();
     this.refreshData();
+    setTimeout(() => this.loadLocalUserName(), 300);
+    setTimeout(() => this.loadLocalUserName(), 1000);
   },
 
   onShow() {
-    if (typeof this.getTabBar === "function" && this.getTabBar()) {
-      this.getTabBar().setData({
-        selected: 0,
-      });
+    this.loadLocalUserName();
+    setTimeout(() => this.loadLocalUserName(), 200);
+    if (typeof this.getTabBar === 'function' && this.getTabBar()) {
+      this.getTabBar().setData({ selected: 0 });
     }
-    this.refreshData();
+    if (Date.now() - this._lastRefreshAt > 1200) {
+      this.refreshData();
+    }
+  },
+
+  loadLocalUserName() {
+    const userInfo = wx.getStorageSync('userInfo') || {};
+    const rawName = String(userInfo.name || userInfo.nickName || '').trim();
+    const userId = String(userInfo.id || userInfo._id || '').trim();
+    const isLoggedIn = !!userId;
+    this.setData({ 
+      userName: rawName || '访客',
+      isLoggedIn
+    });
+  },
+
+  goToLogin() {
+    if (this.data.isLoggedIn) {
+      wx.switchTab({ url: '/pages/student/profile/profile' });
+    } else {
+      wx.navigateTo({ url: '/pages/login/login' });
+    }
+  },
+
+  goToActionAnalyze() {
+    wx.navigateTo({ url: '/pages/coach/sensor/debug/debug' });
+  },
+
+  checkLogin(callback) {
+    const userInfo = wx.getStorageSync('userInfo') || {};
+    const userId = String(userInfo.id || userInfo._id || '').trim();
+    if (!userId) {
+      wx.showModal({
+        title: '提示',
+        content: '请先登录后使用该功能',
+        confirmText: '去登录',
+        success: (res) => {
+          if (res.confirm) {
+            this.goToLogin();
+          }
+        },
+      });
+      return false;
+    }
+    return true;
+  },
+
+  goToReportList() {
+    if (!this.checkLogin()) return;
+    wx.navigateTo({ url: '/pages/student/report/list/list' });
   },
 
   refreshData() {
-    this.checkCheckInStatus();
-    this.loadTrainingPlans();
-    this.loadNotificationUnreadCount();
+    if (this._refreshDataPromise) {
+      return this._refreshDataPromise;
+    }
+    this._lastRefreshAt = Date.now();
+    this._refreshDataPromise = Promise.allSettled([
+      this.loadRecentSchedules(),
+      this.loadLessonPackageSummary(),
+      this.loadNotificationUnreadCount()
+    ]).finally(() => {
+      this._refreshDataPromise = null;
+    });
+    return this._refreshDataPromise;
   },
 
   initCloud() {
     if (!wx.cloud) {
       return false;
     }
+    if (this._cloudInited) {
+      return true;
+    }
     wx.cloud.init({
       env: getApp().globalData.env,
-      traceUser: true,
+      traceUser: true
     });
+    this._cloudInited = true;
     return true;
   },
 
-  resolveUserFilter() {
-    const userInfo = wx.getStorageSync("userInfo") || {};
-    const userId = userInfo.id || userInfo._id || "";
-    const phone = userInfo.phone || "";
-    if (userId) {
-      return { userId };
-    }
-    if (phone) {
-      return { userPhone: phone };
-    }
-    return null;
+  getLocalUserId() {
+    const userInfo = wx.getStorageSync('userInfo') || {};
+    return String(userInfo.id || userInfo._id || '').trim();
   },
 
-  resolveStudentCoachId(db) {
-    const userInfo = wx.getStorageSync("userInfo") || {};
-    const localCoachId = String(userInfo.coachId || "").trim();
-    if (localCoachId) {
-      return Promise.resolve(localCoachId);
-    }
-
-    const userId = String(userInfo.id || userInfo._id || "").trim();
-    const userPhone = String(userInfo.phone || "").trim();
-
-    const saveCoachId = (coachId) => {
-      if (!coachId) {
-        return "";
-      }
-      wx.setStorageSync("userInfo", {
-        ...userInfo,
-        coachId,
-      });
-      return coachId;
+  getScheduleViewerParams() {
+    const userId = this.getLocalUserId();
+    const params = {
+      forceStudentView: true,
+      expectedRole: 'student'
     };
-
     if (userId) {
-      return db
-        .collection(USER_COLLECTION)
-        .doc(userId)
-        .get()
-        .then((res) => {
-          const data = res && res.data ? res.data : {};
-          return saveCoachId(String(data.coachId || "").trim());
-        })
-        .catch(() => "");
+      params.userId = userId;
+      params.preferUserId = true;
     }
-
-    if (!userPhone) {
-      return Promise.resolve("");
-    }
-
-    return db
-      .collection(USER_COLLECTION)
-      .where({ phone: userPhone })
-      .limit(1)
-      .get()
-      .then((res) => {
-        const list = res && res.data ? res.data : [];
-        const data = list.length ? list[0] : {};
-        return saveCoachId(String(data.coachId || "").trim());
-      })
-      .catch(() => "");
+    return params;
   },
 
-  getTimestamp(value) {
-    if (!value) {
+  buildScheduleTimestamp(dateText, timeText) {
+    const date = String(dateText || '').trim();
+    const time = String(timeText || '').trim();
+    const dateMatch = date.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    const timeMatch = time.match(/^(\d{1,2}):(\d{1,2})$/);
+    if (!dateMatch) {
       return NaN;
     }
-    if (value instanceof Date) {
-      return value.getTime();
-    }
-    if (typeof value === "string") {
-      return new Date(value).getTime();
-    }
-    if (value && typeof value.toDate === "function") {
-      return value.toDate().getTime();
-    }
-    if (value && typeof value._seconds === "number") {
-      return value._seconds * 1000;
-    }
-    return new Date(value).getTime();
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    const hour = timeMatch ? Number(timeMatch[1]) : 0;
+    const minute = timeMatch ? Number(timeMatch[2]) : 0;
+    const ts = new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
+    return Number.isNaN(ts) ? NaN : ts;
   },
 
-  isToday(timestamp) {
-    if (Number.isNaN(timestamp)) {
-      return false;
+  buildScheduleStatus(startTs, endTs) {
+    if (Number.isNaN(startTs) || Number.isNaN(endTs)) {
+      return { text: '待上课', className: 'pending' };
     }
-    const now = new Date();
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    const end = start + 24 * 60 * 60 * 1000;
-    return timestamp >= start && timestamp < end;
+    const now = Date.now();
+    if (now < startTs) {
+      return { text: '待上课', className: 'pending' };
+    }
+    if (now >= startTs && now <= endTs) {
+      return { text: '进行中', className: 'active' };
+    }
+    return { text: '已结束', className: 'completed' };
   },
 
-  formatDate(value) {
-    const timestamp = this.getTimestamp(value);
-    if (Number.isNaN(timestamp)) {
-      return "-";
+  formatScheduleDisplayDate(dateText) {
+    const raw = String(dateText || '').trim();
+    const match = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (!match) {
+      return {
+        displayDate: raw || '05.25',
+        weekday: '周'
+      };
     }
-    const date = new Date(timestamp);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  },
-
-  normalizeTrainingStatus(status) {
-    const raw = String(status || "").toLowerCase();
-    if (raw === "completed" || raw === "finished") {
-      return { text: "已完成", className: "completed" };
-    }
-    if (raw === "active" || raw === "in_progress" || raw === "ongoing") {
-      return { text: "进行中", className: "active" };
-    }
-    return { text: "待完成", className: "pending" };
-  },
-
-  normalizeTrainingPlan(item) {
-    const safe = item || {};
-    const statusInfo = this.normalizeTrainingStatus(safe.status);
-    const planTime = this.getTimestamp(safe.trainingDate || safe.startDate || safe.createdAt);
+    const month = String(Number(match[2])).padStart(2, '0');
+    const day = String(Number(match[3])).padStart(2, '0');
+    const dateObj = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
     return {
-      id: safe._id || safe.id || "",
-      trainingDate: this.formatDate(safe.trainingDate || safe.startDate || safe.createdAt),
-      trainingType: safe.trainingType || safe.title || "训练任务",
-      statusText: statusInfo.text,
-      statusClass: statusInfo.className,
-      sortTime: Number.isNaN(planTime) ? 0 : planTime,
+      displayDate: `${month}.${day}`,
+      weekday: weekNames[dateObj.getDay()] || '周'
     };
   },
 
-  fetchTrainingTasksByFilter(db, filter, useOrderBy) {
-    let query = db.collection(TRAINING_TASK_COLLECTION).where(filter);
-    if (useOrderBy) {
-      query = query.orderBy("trainingDate", "asc");
-    }
-    return query
-      .limit(100)
-      .get()
-      .then((res) => (res && res.data ? res.data : []));
+  normalizeScheduleItem(item) {
+    const safe = item || {};
+    const date = String(safe.date || '').trim();
+    const startTime = String(safe.startTime || '').trim();
+    const endTime = String(safe.endTime || '').trim();
+    const startTs = this.buildScheduleTimestamp(date, startTime);
+    const endTs = this.buildScheduleTimestamp(date, endTime);
+    const statusInfo = this.buildScheduleStatus(startTs, endTs);
+    const dateParts = this.formatScheduleDisplayDate(date);
+    const timeRange = startTime && endTime
+      ? `${startTime}-${endTime}`
+      : (startTime || endTime || '10:00');
+    return {
+      id: String(safe.id || safe._id || `${date}-${startTime}`),
+      scheduleDate: date || '待定',
+      scheduleTime: timeRange,
+      displayDate: dateParts.displayDate,
+      weekday: dateParts.weekday,
+      displayTime: startTime || '10:00',
+      courseName: safe.courseName || safe.title || safe.name || '课程',
+      location: safe.location || safe.venue || safe.address || '--',
+      statusText: statusInfo.text,
+      statusClass: statusInfo.className,
+      sortTime: Number.isNaN(startTs) ? Number.MAX_SAFE_INTEGER : startTs,
+      endTimeForSort: Number.isNaN(endTs) ? Number.MAX_SAFE_INTEGER : endTs
+    };
   },
 
-  loadTrainingPlans() {
-    if (!this.initCloud()) {
-      this.setData({ trainingPlans: [] });
-      return;
-    }
-
-    const db = wx.cloud.database();
-    this.resolveStudentCoachId(db)
-      .then((coachId) => {
-        if (!coachId) {
-          this.setData({ trainingPlans: [] });
-          return [];
-        }
-        return this.fetchTrainingTasksByFilter(db, { coachId }, true).catch(() =>
-          this.fetchTrainingTasksByFilter(db, { coachId }, false)
-        );
-      })
-      .then((records) => {
-        const plans = (records || [])
-          .map((item) => this.normalizeTrainingPlan(item))
-          .sort((a, b) => a.sortTime - b.sortTime)
-          .slice(0, 3);
-
-        this.setData({ trainingPlans: plans });
-      })
-      .catch((error) => {
-        console.error("load training plans failed:", error);
-        this.setData({ trainingPlans: [] });
-      });
+  mapLessonPackage(input) {
+    const safe = input && typeof input === 'object' ? input : {};
+    const enabled = !!safe.enabled;
+    return {
+      enabled,
+      totalLessons: Math.max(0, Number(safe.totalLessons || 0)),
+      remainingLessons: Math.max(0, Number(safe.remainingLessons || 0)),
+      usedLessons: Math.max(0, Number(safe.usedLessons || 0))
+    };
   },
 
-  checkCheckInStatus() {
-    if (!this.initCloud()) {
-      this.setData({
-        isCheckedIn: false,
-        loading: false,
-        loadError: "当前基础库不支持云开发",
-      });
-      return;
-    }
+  buildSlotSortTime(slot) {
+    const safe = slot || {};
+    const ts = this.buildScheduleTimestamp(safe.date, safe.startTime);
+    return Number.isNaN(ts) ? Number.MAX_SAFE_INTEGER : ts;
+  },
 
-    const userFilter = this.resolveUserFilter();
-    if (!userFilter) {
-      this.setData({
-        isCheckedIn: false,
-        loadError: "用户信息缺失，请重新登录",
-      });
-      return;
+  isSlotAvailableForBooking(slot) {
+    const safe = slot || {};
+    if (!safe.canBook) {
+      return false;
     }
+    const endTs = this.buildScheduleTimestamp(safe.date, safe.endTime || safe.startTime);
+    return Number.isNaN(endTs) || endTs >= Date.now();
+  },
 
+  formatSlotPreview(slot) {
+    const safe = slot || {};x
+    const date = String(safe.date || '').trim() || '未知日期';
+    const startTime = String(safe.startTime || '').trim();
+    const endTime = String(safe.endTime || '').trim();
+    const timeRange = startTime && endTime
+      ? `${startTime}-${endTime}`
+      : (startTime || endTime || '未知时间');
+    return `${date} ${timeRange}`;
+  },
+
+  updateBookingModule(slots) {
+    const list = Array.isArray(slots) ? slots : [];
+    const available = list
+      .filter((item) => this.isSlotAvailableForBooking(item))
+      .sort((a, b) => this.buildSlotSortTime(a) - this.buildSlotSortTime(b));
+    const nextSlot = available[0] || null;
     this.setData({
-      loading: true,
-      loadError: "",
+      bookingModule: {
+        availableCount: available.length,
+        nextSlotText: nextSlot ? this.formatSlotPreview(nextSlot) : '当前暂无预约课程',
+        hasAvailable: available.length > 0
+      }
     });
+  },
 
-    const db = wx.cloud.database();
-    const fetch = (query) =>
-      query
-        .limit(100)
-        .get()
-        .then((res) => (res && res.data ? res.data : []));
+  loadLessonPackageSummary() {
+    if (!this.initCloud()) {
+      this.updateBookingModule([]);
+      this.setData({ lessonPackage: this.mapLessonPackage(null) });
+      return Promise.resolve();
+    }
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type: 'listStudentBookableSlots',
+        ...this.getScheduleViewerParams()
+      }
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (!result.success) {
+        this.updateBookingModule([]);
+        return;
+      }
+      const slots = Array.isArray(result.slots) ? result.slots : [];
+      this.setData({ lessonPackage: this.mapLessonPackage(result.lessonPackage) });
+      this.updateBookingModule(slots);
+    }).catch(() => {
+      this.updateBookingModule([]);
+    });
+  },
 
-    fetch(db.collection(CHECKIN_COLLECTION).where(userFilter).orderBy("createdAt", "desc"))
-      .catch(() => fetch(db.collection(CHECKIN_COLLECTION).where(userFilter)))
-      .then((records) => {
-        const completedRecords = (records || []).filter((item) => {
-          if (String(item.status || "") !== "completed") {
-            return false;
-          }
-          const timestamp = this.getTimestamp(item.checkInAt || item.createdAt || item.time);
-          return this.isToday(timestamp);
-        });
-        this.setData({
-          isCheckedIn: completedRecords.length > 0,
-        });
-      })
-      .catch((error) => {
-        console.error("check checkin status failed:", error);
-        this.setData({
-          isCheckedIn: false,
-          loadError: "检查打卡状态失败",
-        });
-      })
-      .finally(() => {
-        this.setData({ loading: false });
+  loadRecentBookedSchedulesFromSlots() {
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type: 'listStudentBookableSlots',
+        ...this.getScheduleViewerParams()
+      }
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (!result.success) {
+        return [];
+      }
+      const slots = Array.isArray(result.slots) ? result.slots : [];
+      this.setData({ lessonPackage: this.mapLessonPackage(result.lessonPackage) });
+      this.updateBookingModule(slots);
+      return slots
+        .filter((item) => !!(item && item.isBookedByMe))
+        .map((item) => this.normalizeScheduleItem(item))
+        .sort((a, b) => a.sortTime - b.sortTime)
+        .slice(0, 3);
+    }).catch(() => []);
+  },
+
+  loadRecentSchedules() {
+    if (!this.initCloud()) {
+      this.setData({ recentSchedules: [] });
+      return Promise.resolve();
+    }
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type: 'listMyScheduleBookings',
+        asBooker: true,
+        ...this.getScheduleViewerParams()
+      }
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (!result.success) {
+        throw new Error(String(result.message || 'list_my_schedule_bookings_failed'));
+      }
+      const bookings = Array.isArray(result.bookings) ? result.bookings : [];
+      const normalized = bookings
+        .map((item) => this.normalizeScheduleItem(item))
+        .sort((a, b) => a.sortTime - b.sortTime);
+      const notEnded = normalized.filter((item) => item.statusClass !== 'completed');
+      const ended = normalized.filter((item) => item.statusClass === 'completed');
+      const ordered = notEnded.length > 0 ? notEnded.concat(ended) : normalized;
+      const displayList = ordered.slice(0, 3);
+      if (displayList.length > 0) {
+        this.setData({ recentSchedules: displayList });
+        return;
+      }
+      return this.loadRecentBookedSchedulesFromSlots().then((fallbackList) => {
+        this.setData({ recentSchedules: fallbackList });
       });
+    }).catch((error) => {
+      console.error('load recent schedules failed:', error);
+      return this.loadRecentBookedSchedulesFromSlots()
+        .then((fallbackList) => {
+          this.setData({ recentSchedules: fallbackList });
+        })
+        .catch(() => {
+          this.setData({ recentSchedules: [] });
+        });
+    });
   },
 
   loadNotificationUnreadCount() {
     if (!this.initCloud()) {
-      return;
+      return Promise.resolve();
     }
-
-    wx.cloud
-      .callFunction({
-        name: "quickstartFunctions",
-        data: {
-          type: "getNotificationUnreadCount",
-        },
-      })
-      .then((res) => {
-        const result = res && res.result ? res.result : {};
-        if (!result.success) {
-          return;
-        }
-        this.setData({
-          unreadNotificationCount: Number(result.unreadCount || 0),
-        });
-      })
-      .catch(() => {});
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type: 'getNotificationUnreadCount',
+        ...this.getScheduleViewerParams(),
+        excludeTypes: ['schedule_booking']
+      }
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (!result.success) {
+        return;
+      }
+      this.setData({ unreadNotificationCount: Number(result.unreadCount || 0) });
+    }).catch(() => {});
   },
 
   goToNotificationList() {
+    if (!this.checkLogin()) return;
+    wx.navigateTo({ url: '/pages/notification/list/list?mode=student' });
+  },
+
+  navigateSchedulePage(url) {
+    if (!this.checkLogin()) return;
+    if (this._navigatingSchedulePage) {
+      return;
+    }
+    this._navigatingSchedulePage = true;
     wx.navigateTo({
-      url: "/pages/notification/list/list",
+      url,
+      complete: () => {
+        setTimeout(() => {
+          this._navigatingSchedulePage = false;
+        }, 500);
+      }
     });
   },
 
-  goToTrainingPlanIndex() {
-    wx.navigateTo({
-      url: "/pages/student/training/plans/plans",
-    });
+  goToScheduleList() {
+    if (!this.checkLogin()) return;
+    this.navigateSchedulePage('/pages/student/schedule/list/list?view=student');
   },
+
+  goToBookedScheduleList() {
+    if (!this.checkLogin()) return;
+    this.navigateSchedulePage('/pages/student/schedule/list/list?mode=booked&view=student');
+  }
 });
+
+
+

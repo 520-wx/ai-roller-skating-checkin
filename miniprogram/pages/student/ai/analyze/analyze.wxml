@@ -1,4 +1,9 @@
 <view class="page">
+  <view wx:if="{{featureLocked}}" class="panel lock-panel">
+    <text class="lock-title">AI动作分析暂未开放</text>
+    <text class="lock-desc">{{featureLockMessage}}</text>
+  </view>
+
   <view class="panel">
     <text class="panel-title">{{i18n.actionType}}</text>
     <picker mode="selector" range="{{actionTypeOptions}}" value="{{actionTypeIndex}}" bindchange="onActionTypeChange">
@@ -8,7 +13,7 @@
 
   <view class="panel">
     <text class="panel-title">{{i18n.actionVideo}}</text>
-    <button class="btn secondary" bindtap="chooseVideo">{{i18n.chooseVideo}}</button>
+    <button class="btn secondary" bindtap="chooseVideo" disabled="{{featureLocked}}">{{i18n.chooseVideo}}</button>
     <view wx:if="{{videoPath}}" class="video-box">
       <video src="{{videoPath}}" controls="{{true}}" object-fit="contain" class="video-player" />
       <text class="video-meta">{{i18n.duration}} {{videoInfo.durationText}} | {{i18n.size}} {{videoInfo.sizeText}}</text>
@@ -22,22 +27,22 @@
       maxlength="120"
       placeholder="{{i18n.notePlaceholder}}"
       value="{{note}}"
+      disabled="{{featureLocked}}"
       bindinput="onNoteInput"
     />
-    <button class="btn primary" loading="{{analyzing}}" disabled="{{analyzing}}" bindtap="analyzeAction">
-      {{analyzing ? i18n.analyzing : i18n.runAnalysis}}
+    <button class="btn primary" loading="{{analyzing}}" disabled="{{analyzing || featureLocked}}" bindtap="analyzeAction">
+      {{featureLocked ? '功能维护中' : (analyzing ? i18n.analyzing : i18n.runAnalysis)}}
     </button>
   </view>
 
   <view wx:if="{{analysisResult}}" class="panel result-panel">
     <text class="panel-title">{{i18n.analysisResult}}</text>
-    <view class="score-row">
-      <text class="score-label">{{i18n.overallScore}}</text>
-      <text class="score-value">{{analysisResult.overallScore}}</text>
-    </view>
     <text class="risk-tag risk-{{analysisResult.riskLevelClass}}">{{analysisResult.riskLevelText}}</text>
     <text class="summary">{{analysisResult.summary}}</text>
-    <text wx:if="{{analysisResult.noteEcho}}" class="note-echo">{{analysisResult.noteEcho}}</text>
+    <text
+      wx:if="{{analysisResult.noteEcho}}"
+      class="note-echo {{analysisResult.noteEchoMuted ? 'note-echo-muted' : ''}}"
+    >{{analysisResult.noteEcho}}</text>
 
     <view class="metric-list">
       <view wx:for="{{analysisResult.metrics}}" wx:key="key" class="metric-item">
@@ -76,13 +81,6 @@
         <text class="detail-line">{{item.name}} ({{item.score}})</text>
         <text class="detail-note">{{item.note}}</text>
       </view>
-    </view>
-
-    <view wx:if="{{analysisResult.videoQuality.score}}" class="detail-block">
-      <text class="tips-title">{{i18n.videoQuality}}</text>
-      <text class="tip-item">{{i18n.scoreText}}: {{analysisResult.videoQuality.score}}</text>
-      <text wx:for="{{analysisResult.videoQuality.issues}}" wx:key="index" class="tip-item">{{index + 1}}. {{item}}</text>
-      <text wx:if="{{analysisResult.videoQuality.recommendation}}" class="tip-item">{{analysisResult.videoQuality.recommendation}}</text>
     </view>
 
     <view wx:if="{{analysisResult.riskAlerts.length}}" class="detail-block">

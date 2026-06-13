@@ -7,10 +7,10 @@ const PUBLISH_MODE_VIDEO = 'video';
 
 Page({
   data: {
-    publishMode: 'post',
-    isVideoMode: false,
+    publishMode: 'video',
+    isVideoMode: true,
     title: '',
-    tag: '',
+    tag: '视频',
     content: '',
     contentLength: 0,
     images: [],
@@ -22,17 +22,16 @@ Page({
     }
   },
 
-  onLoad(options) {
-    const mode = String(options && options.mode ? options.mode : 'post').trim().toLowerCase();
-    const isVideoMode = mode === PUBLISH_MODE_VIDEO;
+  onLoad() {
+    const isVideoMode = true;
     this.setData({
-      publishMode: isVideoMode ? PUBLISH_MODE_VIDEO : 'post',
+      publishMode: PUBLISH_MODE_VIDEO,
       isVideoMode,
-      tag: isVideoMode ? '视频' : ''
+      tag: '视频'
     });
     if (typeof wx.setNavigationBarTitle === 'function') {
       wx.setNavigationBarTitle({
-        title: isVideoMode ? '发布视频' : '发布帖子'
+        title: '发布视频'
       });
     }
     this.loadStudentAuthor();
@@ -154,6 +153,15 @@ Page({
     this.setData({ images: nextImages });
   },
 
+  handleSelectedImageError(e) {
+    const index = Number(e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.index : NaN);
+    if (Number.isNaN(index)) {
+      return;
+    }
+    const nextImages = (this.data.images || []).filter((_, i) => i !== index);
+    this.setData({ images: nextImages });
+  },
+
   previewSelectedImage(e) {
     const index = Number(e.currentTarget.dataset.index) || 0;
     const images = this.data.images || [];
@@ -166,9 +174,28 @@ Page({
     });
   },
 
+  normalizePreviewPoster(value) {
+    const raw = String(value || '').trim();
+    if (!raw) {
+      return '';
+    }
+    const lower = raw.toLowerCase();
+    if (lower.includes('/__tmp__/') || lower.startsWith('http://127.0.0.1')) {
+      return '';
+    }
+    return raw;
+  },
+
   applySelectedVideo(raw) {
     const safe = raw && typeof raw === 'object' ? raw : {};
     const tempFilePath = String(safe.tempFilePath || '').trim();
+    const posterLocalPath = this.normalizePreviewPoster(String(
+      safe.poster
+      || safe.thumbTempFilePath
+      || safe.thumbPath
+      || ''
+    ).trim());
+    const poster = /^https?:\/\//i.test(posterLocalPath) ? posterLocalPath : '';
     const size = Number(safe.size || 0);
     if (!tempFilePath) {
       wx.showToast({ title: '视频读取失败，请重试', icon: 'none' });
@@ -181,6 +208,10 @@ Page({
     this.setData({
       video: {
         tempFilePath,
+        poster,
+        posterLocalPath,
+        sourceType: String(safe.sourceType || '').trim(),
+        fileName: String(safe.fileName || '').trim(),
         duration: Number(safe.duration || 0),
         size,
         width: Number(safe.width || 0),
@@ -195,7 +226,16 @@ Page({
       return;
     }
     if (msg.includes('auth deny') || msg.includes('auth denied') || msg.includes('permission')) {
-      wx.showToast({ title: '请开启相册/相机权限', icon: 'none' });
+      wx.showModal({
+        title: '权限不足',
+        content: '请在设置中开启相册和相机权限后重试',
+        confirmText: '去设置',
+        success: (res) => {
+          if (res && res.confirm && typeof wx.openSetting === 'function') {
+            wx.openSetting({});
+          }
+        }
+      });
       return;
     }
     if (msg.includes('not support') || msg.includes('not supported') || msg.includes('invalid api')) {
@@ -212,7 +252,79 @@ Page({
     wx.showToast({ title: '添加视频失败', icon: 'none' });
   },
 
-  chooseVideoByLegacy() {
+  isDevtools() {
+    try {
+      const info = wx.getSystemInfoSync();
+      return String(info && info.platform ? info.platform : '').toLowerCase() === 'devtools';
+    } catch (e) {
+      return false;
+    }
+  },
+
+  chooseVideoByMessageFile() {
+    if (typeof wx.chooseMessageFile !== 'function') {
+      this.handleChooseVideoFail({ errMsg: 'chooseMessageFile:fail not supported' });
+      return;
+    }
+    wx.chooseMessageFile({
+      count: 1,
+      type: 'file',
+      extension: ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm'],
+      success: (res) => {
+        const files = Array.isArray(res && res.tempFiles) ? res.tempFiles : [];
+        const first = files[0] || {};
+        const tempFilePath = String(first.path || first.tempFilePath || '').trim();
+        if (!tempFilePath) {
+          this.handleChooseVideoFail({ errMsg: 'chooseMessageFile:fail no video file path' });
+          return;
+        }
+        this.normalizeSelectedVideoPath(tempFilePath).then((previewPath) => {
+          this.applySelectedVideo({
+            tempFilePath: previewPath,
+            sourceType: 'message-file',
+            fileName: String(first.name || '').trim(),
+            size: first.size || 0,
+            duration: 0,
+            width: 0,
+            height: 0
+          });
+          wx.showToast({ title: '已导入本地视频', icon: 'none' });
+        });
+      },
+      fail: (error) => {
+        console.error('chooseMessageFile(video) failed:', error);
+        this.handleChooseVideoFail(error);
+      }
+    });
+  },
+
+  normalizeSelectedVideoPath(filePath) {
+    const raw = String(filePath || '').trim();
+    if (!raw) {
+      return Promise.resolve('');
+    }
+    const isAbsoluteWindowsPath = /^([a-z]:\\|\\\\)/i.test(raw);
+    if (!isAbsoluteWindowsPath) {
+      return Promise.resolve(raw);
+    }
+    if (typeof wx.getFileSystemManager !== 'function' || !wx.env || !wx.env.USER_DATA_PATH) {
+      return Promise.resolve(raw);
+    }
+
+    const fs = wx.getFileSystemManager();
+    const ext = this.getFileExt(raw, 'mp4');
+    const targetPath = `${wx.env.USER_DATA_PATH}/community_preview_${Date.now()}_${Math.floor(Math.random() * 10000)}.${ext}`;
+    return new Promise((resolve) => {
+      fs.copyFile({
+        srcPath: raw,
+        destPath: targetPath,
+        success: () => resolve(targetPath),
+        fail: () => resolve(raw)
+      });
+    });
+  },
+
+  chooseVideoByLegacy(allowFallback) {
     wx.chooseVideo({
       sourceType: ['album', 'camera'],
       compressed: true,
@@ -220,6 +332,8 @@ Page({
       success: (res) => {
         this.applySelectedVideo({
           tempFilePath: res.tempFilePath,
+          sourceType: 'choose-video',
+          poster: res.thumbTempFilePath || '',
           duration: res.duration,
           size: res.size,
           width: res.width,
@@ -227,49 +341,107 @@ Page({
         });
       },
       fail: (error) => {
+        const msg = String((error && error.errMsg) || '').toLowerCase();
+        if ((msg.includes('not support') || msg.includes('invalid api')) && allowFallback !== false) {
+          this.chooseVideoByMedia(false);
+          return;
+        }
+        if (!msg.includes('cancel') && allowFallback !== false && typeof wx.chooseMedia === 'function') {
+          this.chooseVideoByMedia(false);
+          return;
+        }
         console.error('chooseVideo failed:', error);
         this.handleChooseVideoFail(error);
       }
     });
   },
 
-  chooseVideo() {
-    if (typeof wx.chooseMedia === 'function') {
-      wx.chooseMedia({
-        count: 1,
-        mediaType: ['video'],
-        sourceType: ['album', 'camera'],
-        maxDuration: 120,
-        sizeType: ['compressed'],
-        success: (res) => {
-          const files = Array.isArray(res && res.tempFiles) ? res.tempFiles : [];
-          const first = files[0] || {};
-          const tempFilePath = String(first.tempFilePath || first.filePath || first.path || '').trim();
-          if (!tempFilePath) {
-            this.handleChooseVideoFail({ errMsg: 'chooseMedia:fail no video file path' });
-            return;
-          }
-          this.applySelectedVideo({
-            tempFilePath,
-            duration: first.duration,
-            size: first.size,
-            width: first.width,
-            height: first.height
-          });
-        },
-        fail: (error) => {
-          const msg = String((error && error.errMsg) || '').toLowerCase();
-          if (msg.includes('not support') || msg.includes('invalid api')) {
-            this.chooseVideoByLegacy();
-            return;
-          }
-          console.error('chooseMedia(video) failed:', error);
-          this.handleChooseVideoFail(error);
-        }
-      });
+  chooseVideoByMedia(allowFallback) {
+    if (typeof wx.chooseMedia !== 'function') {
+      if (allowFallback !== false && typeof wx.chooseVideo === 'function') {
+        this.chooseVideoByLegacy(false);
+        return;
+      }
+      this.handleChooseVideoFail({ errMsg: 'chooseMedia:fail not supported' });
       return;
     }
-    this.chooseVideoByLegacy();
+    wx.chooseMedia({
+      count: 1,
+      mediaType: ['video'],
+      sourceType: ['album', 'camera'],
+      maxDuration: 120,
+      sizeType: ['compressed'],
+      success: (res) => {
+        const files = Array.isArray(res && res.tempFiles) ? res.tempFiles : [];
+        const first = files[0] || {};
+        const tempFilePath = String(first.tempFilePath || first.filePath || first.path || '').trim();
+        if (!tempFilePath) {
+          this.handleChooseVideoFail({ errMsg: 'chooseMedia:fail no video file path' });
+          return;
+        }
+        this.applySelectedVideo({
+          tempFilePath,
+          sourceType: 'choose-media',
+          poster: first.thumbTempFilePath || '',
+          duration: first.duration,
+          size: first.size,
+          width: first.width,
+          height: first.height
+        });
+      },
+      fail: (error) => {
+        const msg = String((error && error.errMsg) || '').toLowerCase();
+        if ((msg.includes('not support') || msg.includes('invalid api')) && allowFallback !== false && typeof wx.chooseVideo === 'function') {
+          this.chooseVideoByLegacy(false);
+          return;
+        }
+        if (!msg.includes('cancel') && allowFallback !== false && typeof wx.chooseVideo === 'function') {
+          this.chooseVideoByLegacy(false);
+          return;
+        }
+        console.error('chooseMedia(video) failed:', error);
+        this.handleChooseVideoFail(error);
+      }
+    });
+  },
+
+  chooseVideo() {
+    if (this.isDevtools()) {
+      this.chooseVideoByMessageFile();
+      return;
+    }
+    if (typeof wx.chooseMedia === 'function') {
+      this.chooseVideoByMedia(true);
+      return;
+    }
+    if (typeof wx.chooseVideo === 'function') {
+      this.chooseVideoByLegacy(true);
+      return;
+    }
+    this.handleChooseVideoFail({ errMsg: 'chooseVideo:fail not supported' });
+  },
+
+  handlePreviewVideoError() {
+    wx.showToast({ title: '组件预览失败，可点“系统预览”查看', icon: 'none' });
+  },
+
+  previewVideoBySystem() {
+    const video = this.data.video || {};
+    const url = String(video.tempFilePath || '').trim();
+    if (!url) {
+      wx.showToast({ title: '请先选择视频', icon: 'none' });
+      return;
+    }
+    if (typeof wx.previewMedia !== 'function') {
+      wx.showToast({ title: '当前环境不支持系统预览', icon: 'none' });
+      return;
+    }
+    wx.previewMedia({
+      sources: [{
+        url,
+        type: 'video'
+      }]
+    });
   },
 
   removeVideo() {
@@ -330,23 +502,52 @@ Page({
             video: null
           };
         }
+        const buildVideoPayload = (videoFileID, posterFileID) => {
+          const safeVideoFileID = String(videoFileID || '').trim();
+          if (!safeVideoFileID) {
+            return null;
+          }
+          const payload = {
+            fileID: safeVideoFileID,
+            duration: video.duration || 0,
+            size: video.size || 0,
+            width: video.width || 0,
+            height: video.height || 0
+          };
+          const safePosterFileID = String(posterFileID || '').trim();
+          if (safePosterFileID) {
+            payload.poster = safePosterFileID;
+          }
+          return payload;
+        };
+
         return this.uploadFileToCloud(video.tempFilePath, 'videos', 'mp4')
           .catch((error) => {
             const message = String((error && (error.errMsg || error.message)) || '');
             throw new Error(`video_upload_failed:${message}`);
           })
-          .then((videoFileID) => ({
-            images: imageFileIDs.filter(Boolean),
-            video: videoFileID
-              ? {
-                fileID: videoFileID,
-                duration: video.duration || 0,
-                size: video.size || 0,
-                width: video.width || 0,
-                height: video.height || 0
-              }
-              : null
-          }));
+          .then((videoFileID) => {
+            const safeVideoFileID = String(videoFileID || '').trim();
+            if (!safeVideoFileID) {
+              return {
+                images: imageFileIDs.filter(Boolean),
+                video: null
+              };
+            }
+            const posterPath = String(video.posterLocalPath || video.poster || '').trim();
+            if (!posterPath) {
+              return {
+                images: imageFileIDs.filter(Boolean),
+                video: buildVideoPayload(safeVideoFileID, '')
+              };
+            }
+            return this.uploadFileToCloud(posterPath, 'video-posters', 'jpg')
+              .catch(() => '')
+              .then((posterFileID) => ({
+                images: imageFileIDs.filter(Boolean),
+                video: buildVideoPayload(safeVideoFileID, posterFileID)
+              }));
+          });
       });
   },
 
@@ -408,6 +609,8 @@ Page({
 
   handleCreatePostFailure(result) {
     const message = String(result && result.message ? result.message : '');
+    const isVideoMode = !!this.data.isVideoMode;
+    const minTitle = isVideoMode ? 2 : 3;
     if (message.includes('community_blocked')) {
       const blockedUntil = this.formatBlockedUntil(result.blockedUntil);
       const remain = Number(result.remainingMinutes || 0);
@@ -425,8 +628,24 @@ Page({
       wx.showToast({ title: '账号信息异常，请重新登录', icon: 'none' });
       return;
     }
+    if (message.includes('title_required')) {
+      wx.showToast({ title: isVideoMode ? '请输入视频标题' : '请输入标题', icon: 'none' });
+      return;
+    }
+    if (message.includes('title_too_short')) {
+      wx.showToast({ title: `标题至少${minTitle}个字`, icon: 'none' });
+      return;
+    }
     if (message.includes('content_or_media_required')) {
       wx.showToast({ title: '请添加文字、图片或视频', icon: 'none' });
+      return;
+    }
+    if (message.includes('video_required')) {
+      wx.showToast({ title: '请先添加视频', icon: 'none' });
+      return;
+    }
+    if (message.includes('post_disabled')) {
+      wx.showToast({ title: '帖子功能已关闭，请发布视频', icon: 'none' });
       return;
     }
     if (message.includes('unsupported_type')) {
@@ -455,11 +674,11 @@ Page({
       traceUser: true
     });
 
-    const isVideoMode = !!this.data.isVideoMode;
+    const isVideoMode = true;
     const inputTitle = this.data.title.trim();
-    const title = isVideoMode ? (inputTitle || this.buildVideoPostTitle()) : inputTitle;
+    const title = inputTitle || this.buildVideoPostTitle();
     const content = this.data.content.trim();
-    const tag = isVideoMode ? '视频' : ((this.data.tag || '').trim() || '学员发帖');
+    const tag = '视频';
     const userId = this.getCurrentUserId();
 
     this.uploadMediaFiles()
@@ -471,9 +690,9 @@ Page({
           title,
           content,
           tag,
-          images: isVideoMode ? [] : (media.images || []),
+          images: [],
           video: media.video || null,
-          postType: isVideoMode ? 'video' : 'post'
+          postType: 'video'
         }
       }))
       .then((res) => {

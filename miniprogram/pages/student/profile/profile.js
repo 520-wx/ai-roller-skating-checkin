@@ -1,5 +1,8 @@
-﻿const USER_COLLECTION = 'users';
-const CHECKIN_COLLECTION = 'checkins';
+const USER_COLLECTION = 'users';
+const PASSWORD_MIN_LENGTH = 6;
+const PASSWORD_MAX_LENGTH = 32;
+const DEFAULT_AVATAR_URL = 'cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/default-student-avatar.png';
+const LEGACY_DEFAULT_AVATAR_URL = '/images/avatar.png';
 
 Page({
   data: {
@@ -9,11 +12,11 @@ Page({
       avatarUrl: '',
       joinDate: '',
       level: 0,
-      totalCheckins: 0,
-      continuousDays: 0,
       courseCount: 0,
       totalFlowers: 0
     },
+    maskedPhone: '157****5396',
+    defaultAvatarUrl: DEFAULT_AVATAR_URL,
     accountRole: 'user',
     displayRole: '普通用户',
     loading: false
@@ -38,8 +41,55 @@ Page({
     return true;
   },
 
+  callPasswordCloudFunction(type, payload) {
+    if (!this.initCloud()) {
+      return Promise.reject(new Error('cloud_not_supported'));
+    }
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type,
+        ...(payload || {})
+      }
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (typeof result.success === 'undefined') {
+        throw new Error('function_not_updated');
+      }
+      if (!result.success) {
+        throw new Error(String(result.message || `${type}_failed`));
+      }
+      return result;
+    });
+  },
+
+  resolvePasswordErrorMessage(error, fallback) {
+    const raw = String((error && (error.message || error.errMsg)) || '').toLowerCase();
+    if (raw.includes('cloud_not_supported')) return '云能力不可用';
+    if (raw.includes('old_password_required')) return '请输入当前密码';
+    if (raw.includes('old_password_incorrect')) return '当前密码不正确';
+    if (raw.includes('password_too_short')) return '新密码至少6位';
+    if (raw.includes('password_same_as_old')) return '新密码不能与旧密码相同';
+    if (raw.includes('password_not_set')) return '账号未设置密码，请先重置';
+    if (raw.includes('account_disabled')) return '账号已被禁用';
+    if (raw.includes('user_not_found')) return '用户不存在，请重新登录';
+    if (raw.includes('function_not_updated')) return '请重新部署 quickstartFunctions';
+    if (raw.includes('cloud.callfunction:fail') || raw.includes('request:fail') || raw.includes('network')) {
+      return '网络异常，请重试';
+    }
+    return fallback || '操作失败，请重试';
+  },
+
   normalizePhone(phone) {
     return String(phone || '').replace(/\s+/g, '');
+  },
+
+  maskPhone(phone) {
+    const normalized = this.normalizePhone(phone);
+    if (/^1\d{10}$/.test(normalized)) {
+      return `${normalized.slice(0, 3)}****${normalized.slice(-4)}`;
+    }
+    return '157****5396';
   },
 
   isValidPhone(phone) {
@@ -53,6 +103,9 @@ Page({
     }
     const lower = raw.toLowerCase();
     if (lower === 'none' || lower === 'null' || lower === 'undefined') {
+      return '';
+    }
+    if (lower === LEGACY_DEFAULT_AVATAR_URL || lower.endsWith(LEGACY_DEFAULT_AVATAR_URL)) {
       return '';
     }
     if (
@@ -115,43 +168,25 @@ Page({
     if (!this.initCloud()) {
       return Promise.reject(new Error('cloud_not_supported'));
     }
-
-    const db = wx.cloud.database();
-    const data = { ...patch, updatedAt: new Date() };
-    const userId = this.getCurrentUserId();
-    if (userId) {
-      return db.collection(USER_COLLECTION).doc(userId).update({ data });
-    }
-
-    const localUserInfo = this.getCurrentLocalUser();
-    const openid = String(localUserInfo.openid || '').trim();
-    const phone = this.normalizePhone(localUserInfo.phone);
-
-    if (openid) {
-      return db.collection(USER_COLLECTION).where({ openid }).limit(1).get()
-        .then((res) => {
-          const list = res && Array.isArray(res.data) ? res.data : [];
-          const user = list[0] || null;
-          if (!user || !user._id) {
-            throw new Error('user_not_found');
-          }
-          return db.collection(USER_COLLECTION).doc(user._id).update({ data });
-        });
-    }
-
-    if (phone && this.isValidPhone(phone)) {
-      return db.collection(USER_COLLECTION).where({ phone }).limit(1).get()
-        .then((res) => {
-          const list = res && Array.isArray(res.data) ? res.data : [];
-          const user = list[0] || null;
-          if (!user || !user._id) {
-            throw new Error('user_not_found');
-          }
-          return db.collection(USER_COLLECTION).doc(user._id).update({ data });
-        });
-    }
-
-    return Promise.reject(new Error('user_not_found'));
+    const userId = String(this.getCurrentUserId() || '').trim();
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type: 'updateMyProfile',
+        patch: { ...(patch || {}) },
+        userId,
+        preferUserId: !!userId
+      }
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (typeof result.success === 'undefined') {
+        throw new Error('function_not_updated');
+      }
+      if (!result.success) {
+        throw new Error(String(result.message || 'update_profile_failed'));
+      }
+      return result.user || null;
+    });
   },
 
   applyLocalUserPatch(patch) {
@@ -170,6 +205,28 @@ Page({
     if (role === 'coach') return '教练';
     if (role === 'student') return '学员';
     return '普通用户';
+  },
+
+  resolveJoinDateValue(user, accountRole) {
+    const safe = user && typeof user === 'object' ? user : {};
+    const role = this.resolveAccountRole(accountRole || safe.role);
+    if (role === 'student') {
+      return safe.studentSince
+        || safe.studentJoinedAt
+        || safe.studentStartAt
+        || safe.studentAt
+        || safe.joinDate
+        || safe.roleUpdatedAt
+        || safe.updatedAt
+        || safe.createdAt
+        || '';
+    }
+    return safe.joinDate || safe.createdAt || '';
+  },
+
+  formatJoinDate(user, accountRole) {
+    const value = this.resolveJoinDateValue(user, accountRole);
+    return this.formatDate(value);
   },
 
   formatDate(value) {
@@ -195,129 +252,189 @@ Page({
     return `${year}-${month}-${day}`;
   },
 
-  toDateObject(value) {
-    if (!value) return null;
-    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-    if (typeof value === 'string' || typeof value === 'number') {
-      const d = new Date(value);
-      return Number.isNaN(d.getTime()) ? null : d;
+  buildScheduleTimestamp(dateText, timeText) {
+    const date = String(dateText || '').trim();
+    const time = String(timeText || '').trim();
+    if (!date) {
+      return NaN;
     }
-    if (value && typeof value.toDate === 'function') {
-      const d = value.toDate();
-      return d && !Number.isNaN(d.getTime()) ? d : null;
+
+    const dateMatch = date.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    const timeMatch = time.match(/^(\d{1,2}):(\d{1,2})$/);
+    if (!dateMatch) {
+      return NaN;
     }
-    if (value && typeof value._seconds === 'number') {
-      const d = new Date(value._seconds * 1000);
-      return Number.isNaN(d.getTime()) ? null : d;
-    }
-    const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? null : d;
+
+    const year = Number(dateMatch[1]);
+    const month = Number(dateMatch[2]);
+    const day = Number(dateMatch[3]);
+    const hour = timeMatch ? Number(timeMatch[1]) : 0;
+    const minute = timeMatch ? Number(timeMatch[2]) : 0;
+    return new Date(year, month - 1, day, hour, minute, 0, 0).getTime();
   },
 
-  formatDateKey(value) {
-    const dateObj = this.toDateObject(value);
-    if (!dateObj) {
-      return '';
+  fetchCurrentUserFromCloud() {
+    if (!this.initCloud()) {
+      return Promise.resolve(null);
     }
-    const y = dateObj.getFullYear();
-    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-    const d = String(dateObj.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    const db = wx.cloud.database();
+    const localUserInfo = this.getCurrentLocalUser();
+    const userId = localUserInfo.id || localUserInfo._id || '';
+    const openid = String(localUserInfo.openid || '').trim();
+    const phone = this.normalizePhone(localUserInfo.phone);
+
+    if (userId) {
+      return db.collection(USER_COLLECTION).doc(userId).get()
+        .then((res) => (res && res.data ? res.data : null))
+        .catch(() => null);
+    }
+    if (openid) {
+      return db.collection(USER_COLLECTION).where({ openid }).limit(1).get()
+        .then((res) => {
+          const list = res && Array.isArray(res.data) ? res.data : [];
+          return list[0] || null;
+        })
+        .catch(() => null);
+    }
+    if (this.isValidPhone(phone)) {
+      return db.collection(USER_COLLECTION).where({ phone }).limit(1).get()
+        .then((res) => {
+          const list = res && Array.isArray(res.data) ? res.data : [];
+          return list[0] || null;
+        })
+        .catch(() => null);
+    }
+    return Promise.resolve(null);
   },
 
-  calcContinuousDays(records) {
-    const list = Array.isArray(records) ? records : [];
-    if (!list.length) {
-      return 0;
-    }
-    const daySet = new Set(
-      list
-        .map((item) => this.formatDateKey(item && (item.checkInAt || item.createdAt || item.time)))
-        .filter(Boolean)
-    );
-    if (!daySet.size) {
-      return 0;
-    }
+  refreshUserProfileFromCloud() {
+    this.fetchCurrentUserFromCloud()
+      .then((cloudUser) => {
+        if (!cloudUser || !cloudUser._id) {
+          return;
+        }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayKey = this.formatDateKey(today);
-    if (!daySet.has(todayKey)) {
-      return 0;
-    }
-
-    let continuousDays = 0;
-    const cursor = new Date(today.getTime());
-    while (true) {
-      const key = this.formatDateKey(cursor);
-      if (!daySet.has(key)) {
-        break;
-      }
-      continuousDays += 1;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return continuousDays;
+        const localUserInfo = this.getCurrentLocalUser();
+        const accountRole = this.resolveAccountRole(
+          wx.getStorageSync('accountRole') || cloudUser.role || localUserInfo.role
+        );
+        const nextJoinDate = this.formatJoinDate(cloudUser, accountRole) || '未设置';
+        const nextAvatar = this.normalizeAvatarUrl(cloudUser.avatarUrl) || this.normalizeAvatarUrl(localUserInfo.avatarUrl);
+        const patch = {
+          id: cloudUser._id || localUserInfo.id || '',
+          name: cloudUser.name || cloudUser.nickName || localUserInfo.name || '',
+          phone: cloudUser.phone || localUserInfo.phone || '',
+          avatarUrl: nextAvatar,
+          role: cloudUser.role || localUserInfo.role || '',
+          joinDate: cloudUser.joinDate || localUserInfo.joinDate || '',
+          studentSince: cloudUser.studentSince || localUserInfo.studentSince || '',
+          roleUpdatedAt: cloudUser.roleUpdatedAt || localUserInfo.roleUpdatedAt || '',
+          createdAt: cloudUser.createdAt || localUserInfo.createdAt || '',
+          updatedAt: cloudUser.updatedAt || localUserInfo.updatedAt || '',
+          level: Number(cloudUser.level || localUserInfo.level || 0)
+        };
+        this.applyLocalUserPatch(patch);
+        this.setData({
+          accountRole,
+          displayRole: this.resolveDisplayRole(patch.role),
+          maskedPhone: this.maskPhone(patch.phone),
+          userInfo: {
+            ...this.data.userInfo,
+            name: patch.name || '未设置',
+            phone: patch.phone || '未设置',
+            avatarUrl: nextAvatar,
+            joinDate: nextJoinDate,
+            level: patch.level
+          }
+        });
+      })
+      .catch((error) => {
+        console.error('加载云端用户资料失败:', error);
+      });
   },
 
   loadUserInfo() {
     const localUserInfo = this.getCurrentLocalUser();
     const accountRole = this.resolveAccountRole(wx.getStorageSync('accountRole') || localUserInfo.role);
+    const rawRole = localUserInfo.role || '';
 
     this.setData({
       userInfo: {
         name: localUserInfo.name || '未设置',
         phone: localUserInfo.phone || '未设置',
         avatarUrl: this.normalizeAvatarUrl(localUserInfo.avatarUrl),
-        joinDate: this.formatDate(localUserInfo.joinDate || localUserInfo.createdAt) || '未设置',
+        joinDate: this.formatJoinDate(localUserInfo, accountRole) || '未设置',
         level: Number(localUserInfo.level || 0),
-        totalCheckins: Number(localUserInfo.totalCheckins || 0),
-        continuousDays: Number(localUserInfo.continuousDays || 0),
         courseCount: Number(localUserInfo.courseCount || 0),
         totalFlowers: Number(localUserInfo.totalFlowers || 0)
       },
+      maskedPhone: this.maskPhone(localUserInfo.phone),
       accountRole,
-      displayRole: this.resolveDisplayRole(accountRole),
+      displayRole: this.resolveDisplayRole(rawRole),
       loading: false
     });
-    this.refreshCheckinStatsFromCloud();
+    this.refreshUserProfileFromCloud();
+    this.refreshCourseCountFromCloud();
     this.refreshFlowerSummaryFromCloud();
   },
 
-  refreshCheckinStatsFromCloud() {
+  countScheduleBookingsFromCloud() {
     if (!this.initCloud()) {
-      return;
+      return Promise.resolve(0);
     }
-    const userFilter = this.resolveUserFilter();
-    if (!userFilter) {
-      return;
-    }
-    const db = wx.cloud.database();
-    const completedFilter = {
-      ...userFilter,
-      status: 'completed'
-    };
-    const countTask = db.collection(CHECKIN_COLLECTION).where(completedFilter).count().catch(() => ({ total: 0 }));
-    const listTask = db.collection(CHECKIN_COLLECTION).where(completedFilter).limit(500).get().catch(() => ({ data: [] }));
-
-    Promise.all([countTask, listTask])
-      .then(([countRes, listRes]) => {
-        const nextTotalCheckins = Math.max(0, Number(countRes && countRes.total ? countRes.total : 0));
-        const records = listRes && Array.isArray(listRes.data) ? listRes.data : [];
-        const nextContinuousDays = Math.max(0, this.calcContinuousDays(records));
-        this.applyLocalUserPatch({
-          totalCheckins: nextTotalCheckins,
-          continuousDays: nextContinuousDays
-        });
-        this.setData({
-          userInfo: {
-            ...this.data.userInfo,
-            totalCheckins: nextTotalCheckins,
-            continuousDays: nextContinuousDays
+    const currentUserId = this.getCurrentUserId();
+    return wx.cloud.callFunction({
+      name: 'quickstartFunctions',
+      data: {
+        type: 'listMyScheduleBookings',
+        userId: currentUserId,
+        preferUserId: !!currentUserId,
+        asBooker: true,
+        forceStudentView: true,
+        expectedRole: 'student'
+      }
+    })
+      .then((res) => {
+        const result = res && res.result ? res.result : {};
+        if (!result.success) {
+          return 0;
+        }
+        const bookings = Array.isArray(result.bookings) ? result.bookings : [];
+        const now = Date.now();
+        const completedCount = bookings.reduce((total, item) => {
+          const safe = item || {};
+          const endTs = this.buildScheduleTimestamp(
+            safe.date,
+            safe.endTime || safe.startTime
+          );
+          if (!Number.isNaN(endTs) && endTs <= now) {
+            return total + 1;
           }
-        });
+          return total;
+        }, 0);
+        return completedCount;
+      })
+      .catch(() => 0);
+  },
+
+  refreshCourseCountFromCloud() {
+    const applyCourseCount = (value) => {
+      const courseCount = Math.max(0, Number(value || 0));
+      this.applyLocalUserPatch({ courseCount });
+      this.setData({
+        userInfo: {
+          ...this.data.userInfo,
+          courseCount
+        }
+      });
+    };
+
+    this.countScheduleBookingsFromCloud()
+      .then((completedLessons) => {
+        applyCourseCount(completedLessons);
       })
       .catch((error) => {
-        console.error('加载打卡统计失败:', error);
+        console.error('加载已上课程统计失败:', error);
       });
   },
 
@@ -325,28 +442,65 @@ Page({
     if (!this.initCloud()) {
       return;
     }
+    const localUserInfo = this.getCurrentLocalUser();
+    const currentUserId = localUserInfo.id || localUserInfo._id || '';
+    const applyTotalFlowers = (value) => {
+      const totalFlowers = Math.max(0, Number(value || 0));
+      this.applyLocalUserPatch({ totalFlowers });
+      this.setData({
+        userInfo: {
+          ...this.data.userInfo,
+          totalFlowers
+        }
+      });
+    };
+
+    const fallbackFromReports = () => {
+      return wx.cloud.callFunction({
+        name: 'quickstartFunctions',
+        data: {
+          type: 'listStudentTrainingReports',
+          userId: currentUserId,
+          forceStudentView: true,
+          expectedRole: 'student'
+        }
+      })
+        .then((res) => {
+          const result = res && res.result ? res.result : {};
+          if (!result.success) {
+            return 0;
+          }
+          const reports = Array.isArray(result.reports) ? result.reports : [];
+          return reports.reduce((sum, item) => (
+            sum + Math.max(0, Number(item && item.studentFlowerCount ? item.studentFlowerCount : 0))
+          ), 0);
+        })
+        .catch(() => 0);
+    };
+
     wx.cloud.callFunction({
       name: 'quickstartFunctions',
       data: {
-        type: 'getStudentFlowerSummary'
+        type: 'getStudentFlowerSummary',
+        userId: currentUserId,
+        forceStudentView: true,
+        expectedRole: 'student'
       }
     })
       .then((res) => {
         const result = res && res.result ? res.result : {};
         if (!result.success) {
-          return;
+          return fallbackFromReports().then((sum) => {
+            applyTotalFlowers(sum);
+          });
         }
-        const totalFlowers = Math.max(0, Number(result.totalFlowerCount || 0));
-        this.applyLocalUserPatch({ totalFlowers });
-        this.setData({
-          userInfo: {
-            ...this.data.userInfo,
-            totalFlowers
-          }
-        });
+        applyTotalFlowers(result.totalFlowerCount || 0);
       })
       .catch((error) => {
         console.error('加载小红花统计失败:', error);
+        fallbackFromReports().then((sum) => {
+          applyTotalFlowers(sum);
+        });
       });
   },
 
@@ -451,7 +605,11 @@ Page({
           })
           .catch((error) => {
             console.error('更新昵称失败:', error);
-            wx.showToast({ title: '昵称已本地更新，云端同步失败', icon: 'none' });
+            const raw = String((error && (error.message || error.errMsg)) || '').toLowerCase();
+            const message = raw.includes('function_not_updated')
+              ? '请重新部署 quickstartFunctions'
+              : '昵称更新失败，请重试';
+            wx.showToast({ title: message, icon: 'none' });
           })
           .finally(() => {
             wx.hideLoading();
@@ -461,46 +619,60 @@ Page({
   },
 
   editPhone() {
-    const currentPhone = this.normalizePhone(this.data.userInfo.phone);
+    wx.showToast({ title: '手机号暂不支持修改', icon: 'none' });
+  },
+
+  changePassword() {
     wx.showModal({
-      title: '绑定手机号',
+      title: '修改密码',
       editable: true,
-      placeholderText: '请输入11位手机号',
-      content: this.isValidPhone(currentPhone) ? currentPhone : '',
-      success: (modalRes) => {
-        if (!modalRes.confirm) {
+      placeholderText: '请输入当前密码',
+      content: '',
+      success: (oldRes) => {
+        if (!oldRes.confirm) {
+          return;
+        }
+        const oldPassword = String(oldRes.content || '').trim();
+        if (!oldPassword) {
+          wx.showToast({ title: '请输入当前密码', icon: 'none' });
           return;
         }
 
-        const phone = this.normalizePhone(modalRes.content);
-        if (!this.isValidPhone(phone)) {
-          wx.showToast({ title: '请输入正确手机号', icon: 'none' });
-          return;
-        }
+        wx.showModal({
+          title: '设置新密码',
+          editable: true,
+          placeholderText: '请输入新密码（至少6位）',
+          content: '',
+          success: (newRes) => {
+            if (!newRes.confirm) {
+              return;
+            }
+            const newPassword = String(newRes.content || '').trim();
+            if (newPassword.length < PASSWORD_MIN_LENGTH) {
+              wx.showToast({ title: '新密码至少6位', icon: 'none' });
+              return;
+            }
+            if (newPassword.length > PASSWORD_MAX_LENGTH) {
+              wx.showToast({ title: '新密码最多32位', icon: 'none' });
+              return;
+            }
 
-        wx.showLoading({ title: '绑定中...', mask: true });
-        this.bindPhoneInCloud(phone)
-          .then(() => {
-            this.applyLocalUserPatch({ phone });
-            this.setData({ userInfo: { ...this.data.userInfo, phone } });
-            wx.showToast({ title: '绑定成功', icon: 'success' });
-          })
-          .catch((error) => {
-            console.error('绑定手机号失败:', error);
-            const msg = String((error && error.message) || '');
-            if (msg.includes('phone_in_use')) {
-              wx.showToast({ title: '手机号已被使用', icon: 'none' });
-              return;
-            }
-            if (msg.includes('function_not_updated')) {
-              wx.showToast({ title: '请重新部署 quickstartFunctions', icon: 'none' });
-              return;
-            }
-            wx.showToast({ title: '绑定失败，请重试', icon: 'none' });
-          })
-          .finally(() => {
-            wx.hideLoading();
-          });
+            wx.showLoading({ title: '保存中...', mask: true });
+            this.callPasswordCloudFunction('changeMyPassword', { oldPassword, newPassword })
+              .then(() => {
+                wx.showToast({ title: '密码修改成功', icon: 'success' });
+              })
+              .catch((error) => {
+                wx.showToast({
+                  title: this.resolvePasswordErrorMessage(error, '密码修改失败'),
+                  icon: 'none'
+                });
+              })
+              .finally(() => {
+                wx.hideLoading();
+              });
+          }
+        });
       }
     });
   },
@@ -514,7 +686,22 @@ Page({
           wx.removeStorageSync('userRole');
           wx.removeStorageSync('accountRole');
           wx.removeStorageSync('userInfo');
-          wx.reLaunch({ url: '/pages/login/login' });
+          wx.reLaunch({ url: '/pages/student/index/index' });
+        }
+      },
+    });
+  },
+
+  openSettings() {
+    wx.showActionSheet({
+      itemList: ['修改密码', '退出登录'],
+      success: (res) => {
+        if (res.tapIndex === 0) {
+          this.changePassword();
+          return;
+        }
+        if (res.tapIndex === 1) {
+          this.logout();
         }
       }
     });
@@ -522,9 +709,9 @@ Page({
 
   onShareAppMessage() {
     return {
-      title: '轮滑训练打卡',
+      title: 'AI上轮滑',
       path: '/pages/login/login',
-      imageUrl: '/images/avatar.png'
+      imageUrl: DEFAULT_AVATAR_URL
     };
   }
 });

@@ -1,75 +1,101 @@
-﻿<view class="container">
-  <view class="profile-section">
-    <view class="profile-main">
-      <view class="avatar" bindtap="changeAvatar">
-        <image src="{{coachInfo.avatarUrl || '/images/avatar.png'}}" mode="aspectFill"></image>
+<view class="page">
+  <scroll-view class="page-scroll" scroll-y enhanced show-scrollbar="{{false}}">
+    <view class="container">
+      <view class="hero-panel">
+        <view class="hero-top">
+          <view class="avatar-shell" bindtap="changeAvatar">
+            <image class="avatar" src="{{coachInfo.avatarUrl || 'cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/default-student-avatar.png'}}" mode="aspectFill" />
+          </view>
+          <view class="hero-copy">
+            <text class="hero-name">{{coachInfo.name || '未设置'}}</text>
+            <view class="hero-tags">
+              <text class="hero-role">教练</text>
+              <text class="hero-level">{{coachInfo.levelLabel || '中级教练'}}</text>
+            </view>
+            <text class="hero-org">{{coachInfo.organization || '所属机构待完善'}}</text>
+          </view>
+          <view class="hero-setting" bindtap="editProfile">
+            <image src="/images/icons/profile-setting-white.svg" mode="aspectFit" />
+          </view>
+        </view>
       </view>
-      <view class="profile-info">
-        <text class="name">{{coachInfo.name || '未设置'}}</text>
-        <view class="profile-tags">
-          <text class="role">教练</text>
-          <text class="level">{{coachInfo.levelLabel || '未评级'}}</text>
+
+      <view class="stats-card">
+        <view class="stats-grid">
+          <view class="stat-item">
+            <text class="stat-value">{{stats.studentCount || 0}}</text>
+            <text class="stat-label">学生数量</text>
+          </view>
+          <view class="stat-item">
+            <text class="stat-value">{{stats.courseCount || 0}}</text>
+            <text class="stat-label">已上课程</text>
+          </view>
+          <view class="stat-item">
+            <text class="stat-value">{{stats.publishedCourseCount || 0}}</text>
+            <text class="stat-label">发布课程</text>
+          </view>
+          <view class="stat-item">
+            <text class="stat-value">{{stats.reviewCount || 0}}</text>
+            <text class="stat-label">收到好评</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="info-card">
+        <view class="info-row">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-phone.svg" mode="aspectFit" />
+            <text class="info-label">手机号</text>
+          </view>
+          <text class="info-value">{{coachInfo.phone || '未设置'}}</text>
+        </view>
+        <view class="info-row">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-join.svg" mode="aspectFit" />
+            <text class="info-label">加入时间</text>
+          </view>
+          <text class="info-value">{{coachInfo.joinDate || '未设置'}}</text>
+        </view>
+        <view class="info-row">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-course.svg" mode="aspectFit" />
+            <text class="info-label">教学年限</text>
+          </view>
+          <text class="info-value">{{coachInfo.teachingYearsText || '未设置'}}</text>
+        </view>
+        <view class="info-row">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-lock.svg" mode="aspectFit" />
+            <text class="info-label">所属机构</text>
+          </view>
+          <text class="info-value">{{coachInfo.organization || '未设置'}}</text>
+        </view>
+        <view class="info-row">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-course.svg" mode="aspectFit" />
+            <text class="info-label">教练认证</text>
+          </view>
+          <text class="info-value">{{coachInfo.certificationText || '待认证'}}</text>
+        </view>
+      </view>
+
+      <view class="action-card">
+        <view class="action-row" bindtap="changePassword">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-lock.svg" mode="aspectFit" />
+            <text class="info-label action-text">修改密码</text>
+          </view>
+          <image class="chevron" src="/images/icons/profile-chevron.svg" mode="aspectFit" />
+        </view>
+        <view class="action-row logout-row" bindtap="logout">
+          <view class="info-left">
+            <image class="info-icon" src="/images/icons/profile-logout.svg" mode="aspectFit" />
+            <text class="info-label logout-text">退出登录</text>
+          </view>
+          <image class="chevron" src="/images/icons/profile-chevron.svg" mode="aspectFit" />
         </view>
       </view>
     </view>
-
-    <view class="stats-section">
-      <view class="stat-item">
-        <text class="stat-value">{{stats.studentCount || 0}}</text>
-        <text class="stat-label">学生数量</text>
-      </view>
-      <view class="stat-item">
-        <text class="stat-value">{{stats.totalCheckins || 0}}</text>
-        <text class="stat-label">总打卡</text>
-      </view>
-      <view class="stat-item">
-        <text class="stat-value">{{stats.courseCount || 0}}</text>
-        <text class="stat-label">课程数</text>
-      </view>
-    </view>
-  </view>
-
-  <view class="basic-info">
-    <view class="info-row" bindtap="editProfile">
-      <text class="info-label">昵称</text>
-      <view class="info-right">
-        <text class="info-value">{{coachInfo.name || '未设置'}}</text>
-      </view>
-    </view>
-
-    <view class="info-row" bindtap="editPhone">
-      <text class="info-label">手机号</text>
-      <view class="info-right">
-        <text class="info-value">{{coachInfo.phone || '未设置'}}</text>
-      </view>
-    </view>
-
-    <view class="info-row">
-      <text class="info-label">所属机构</text>
-      <view class="info-right">
-        <text class="info-value">{{coachInfo.organization || '未设置'}}</text>
-      </view>
-    </view>
-
-    <view class="info-row">
-      <text class="info-label">加入时间</text>
-      <view class="info-right">
-        <text class="info-value">{{coachInfo.joinDate || '未设置'}}</text>
-      </view>
-    </view>
-  </view>
-
-  <view class="enroll-section">
-    <view class="section-header">
-      <text class="section-title">管理入口</text>
-    </view>
-    <view class="enroll-info" bindtap="goToCommunityManage">
-      <text class="enroll-detail">社区论坛</text>
-    </view>
-  </view>
-
-  <view class="action-section">
-    <button bindtap="editProfile" class="edit-btn">编辑个人信息</button>
-    <button bindtap="logout" class="logout-btn">退出登录</button>
-  </view>
+  </scroll-view>
+  <coach-tab-bar selected="profile" />
 </view>

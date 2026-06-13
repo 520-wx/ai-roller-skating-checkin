@@ -30,24 +30,7 @@ exports.main = async (event, context) => {
       }
     })
     
-    // 2. 创建 checkins 集合
-    console.log('创建 checkins 集合...')
-    await db.collection('checkins').add({
-      data: {
-        status: 'completed',
-        location: '训练场地',
-        notes: '测试打卡',
-        createdAt: new Date()
-      }
-    }).catch(err => {
-      if (err.errCode === -502005) {
-        console.log('checkins 集合已存在')
-      } else {
-        console.log('创建测试打卡失败:', err)
-      }
-    })
-    
-    // 3. 创建 courses 集合
+    // 2. 创建 courses 集合
     console.log('创建 courses 集合...')
     await db.collection('courses').add({
       data: {
@@ -68,7 +51,7 @@ exports.main = async (event, context) => {
       }
     })
     
-    // 4. 创建 community_posts 集合（默认欢迎帖仅保留一条）
+    // 3. 创建 community_posts 集合（默认欢迎帖仅保留一条）
     console.log('创建 community_posts 集合...')
     const welcomeTitle = '欢迎来到轮滑社区'
     const welcomeTag = '公告'
@@ -108,7 +91,7 @@ exports.main = async (event, context) => {
       console.log('community_posts 默认欢迎帖已存在，跳过创建')
     }
     
-    // 5. 创建 activities 集合
+    // 4. 创建 activities 集合
     console.log('创建 activities 集合...')
     await db.collection('activities').add({
       data: {

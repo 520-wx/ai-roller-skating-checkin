@@ -1,0 +1,26 @@
+{
+  "node_order": [
+    "head",
+    "l_elbow",
+    "l_knee",
+    "l_skate",
+    "l_wrist",
+    "r_elbow",
+    "r_knee",
+    "r_skate",
+    "r_wrist"
+  ],
+  "channels": [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz",
+    "acc_mag"
+  ],
+  "start_window_seconds": 1.0,
+  "end_window_seconds": 1.0,
+  "min_samples_per_node": 2,
+  "top_k": 3
+}

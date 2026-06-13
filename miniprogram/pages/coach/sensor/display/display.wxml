@@ -1,0 +1,44 @@
+<view class="page">
+  <view class="header">
+    <view class="title-row">
+      <text class="title">传感器实时大屏</text>
+    </view>
+  </view>
+
+  <view class="card status-panel">
+    <view class="status-row" wx:if="{{deviceInfo}}">
+      <text>设备ID: {{deviceInfo.deviceId || '-'}}</text>
+      <text>状态: {{deviceInfo.statusText}}</text>
+    </view>
+    <view wx:else class="empty-state">
+      <text>暂无连接信息</text>
+    </view>
+  </view>
+
+  <view class="card" wx:if="{{connectedRoles.length > 0}}">
+    <view class="panel-title">已连接角色</view>
+    <view class="roles-grid">
+      <view wx:for="{{connectedRoles}}" wx:key="role" class="role-item role-connected">
+        <text class="role-name">{{item.roleName || item.role}}</text>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{latestFrame}}" class="card frame-panel">
+    <view class="panel-title">最新帧数据</view>
+    <view class="frame-meta">
+      <text>序列: {{latestFrameSeq || 0}}</text>
+      <text>解析: {{parsedCount || 0}} 个点</text>
+    </view>
+    <view class="frame-preview">
+      <text class="preview-text selectable">{{latestFramePreview || '{}'}}</text>
+    </view>
+  </view>
+
+  <view class="card control-panel">
+    <button bindtap="onTapStart" disabled="{{started}}" loading="{{testing}}" class="btn">
+      {{started ? '运行中...' : '开始展示'}}
+    </button>
+    <button bindtap="onTapStop" disabled="{{!started}}" class="btn btn-secondary">停止</button>
+  </view>
+</view>

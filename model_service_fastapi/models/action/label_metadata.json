@@ -1,0 +1,12 @@
+{
+  "label_schema": "dynamic_jsonl",
+  "action_labels": {
+    "0": "side_push_recover",
+    "1": "weight_shift"
+  },
+  "action_label_to_id": {
+    "side_push_recover": 0,
+    "weight_shift": 1
+  },
+  "standard_positive_label": 1
+}

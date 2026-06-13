@@ -1,4 +1,5 @@
-const cloud = require("wx-server-sdk");
+﻿const cloud = require("wx-server-sdk");
+const crypto = require("crypto");
 
 cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV,
@@ -10,11 +11,17 @@ const USER_COLLECTION = "users";
 const ACTIVITY_COLLECTION = "activities";
 const NOTIFICATION_COLLECTION = "notifications";
 const TRAINING_REPORT_COLLECTION = "training_reports";
+const FLOWER_LOGIC_VERSION = "2026-04-09-flower-student-id-only-v6";
 const SCHEDULE_SLOT_COLLECTION = "schedule_slots";
 const SCHEDULE_BOOKING_COLLECTION = "schedule_bookings";
 const LESSON_TOTAL_FIELD = "lessonTotal";
 const LESSON_REMAINING_FIELD = "lessonRemaining";
 const LESSON_USED_FIELD = "lessonUsed";
+const LEGACY_LESSON_TOTAL_FIELD = "totalLessons";
+const LEGACY_LESSON_REMAINING_FIELD = "remainingLessons";
+const LEGACY_LESSON_USED_FIELD = "usedLessons";
+const ADMIN_OWNER_ID_FIELD = "adminOwnerId";
+const ADMIN_OWNER_IDS_FIELD = "adminOwnerIds";
 const COMMUNITY_MUTE_THRESHOLD = 3;
 const COMMUNITY_MUTE_THRESHOLD_EXTREME = 7;
 const COMMUNITY_MUTE_HOURS_BASE = 2;
@@ -25,7 +32,9 @@ const TRAINING_REPORT_FETCH_LIMIT = 100;
 const SCHEDULE_FETCH_LIMIT = 500;
 const SCHEDULE_FETCH_BATCH_SIZE = 100;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
-const SCHEDULE_DEFAULT_TITLE = "轮滑训练课程";
+const SCHEDULE_DEFAULT_TITLE = "\u8f6e\u6ed1\u8bad\u7ec3\u8bfe\u7a0b";
+const SCHEDULE_COACH_MAX_STUDENTS = 3;
+const SCHEDULE_STUDENT_UNLIMITED = true;
 const DEFAULT_SCHEDULE_BOOKING_SUBSCRIBE_PAGE = "pages/coach/schedule/manage/manage";
 const SCHEDULE_BOOKING_SUBSCRIBE_TEMPLATE_ID = String(
   process.env.SCHEDULE_BOOKING_SUBSCRIBE_TEMPLATE_ID || ""
@@ -35,6 +44,26 @@ const SCHEDULE_BOOKING_SUBSCRIBE_PAGE = String(
 )
   .trim()
   .replace(/^\//, "");
+
+const isCollectionNotExistsError = (error) => {
+  const text = String(
+    (error && (error.message || error.errMsg || error.toString && error.toString()))
+    || ""
+  ).toLowerCase();
+  return text.includes("collection not exists")
+    || text.includes("db or table not exist")
+    || text.includes("database_collection_not_exist")
+    || text.includes("-502005");
+};
+
+const isCollectionAlreadyExistsError = (error) => {
+  const text = String(
+    (error && (error.message || error.errMsg || error.toString && error.toString()))
+    || ""
+  ).toLowerCase();
+  return text.includes("already exists")
+    || text.includes("database collection already exists");
+};
 
 const parseObjectFromEnv = (raw) => {
   const text = String(raw || "").trim();
@@ -237,9 +266,9 @@ const sumFlowerCount = (list) => {
 
 const mapStudentLessonPackage = (userDoc) => {
   const safe = userDoc && typeof userDoc === "object" ? userDoc : {};
-  const hasTotal = hasOwn(safe, LESSON_TOTAL_FIELD);
-  const hasRemaining = hasOwn(safe, LESSON_REMAINING_FIELD);
-  const hasUsed = hasOwn(safe, LESSON_USED_FIELD);
+  const hasTotal = hasOwn(safe, LESSON_TOTAL_FIELD) || hasOwn(safe, LEGACY_LESSON_TOTAL_FIELD);
+  const hasRemaining = hasOwn(safe, LESSON_REMAINING_FIELD) || hasOwn(safe, LEGACY_LESSON_REMAINING_FIELD);
+  const hasUsed = hasOwn(safe, LESSON_USED_FIELD) || hasOwn(safe, LEGACY_LESSON_USED_FIELD);
   const enabled = hasTotal || hasRemaining || hasUsed;
   if (!enabled) {
     return {
@@ -250,10 +279,16 @@ const mapStudentLessonPackage = (userDoc) => {
     };
   }
 
-  const total = toNonNegativeInt(safe[LESSON_TOTAL_FIELD]);
-  const used = toNonNegativeInt(safe[LESSON_USED_FIELD]);
+  const totalSource = hasOwn(safe, LESSON_TOTAL_FIELD) ? safe[LESSON_TOTAL_FIELD] : safe[LEGACY_LESSON_TOTAL_FIELD];
+  const usedSource = hasOwn(safe, LESSON_USED_FIELD) ? safe[LESSON_USED_FIELD] : safe[LEGACY_LESSON_USED_FIELD];
+  const remainingSource = hasOwn(safe, LESSON_REMAINING_FIELD)
+    ? safe[LESSON_REMAINING_FIELD]
+    : safe[LEGACY_LESSON_REMAINING_FIELD];
+
+  const total = toNonNegativeInt(totalSource);
+  const used = toNonNegativeInt(usedSource);
   const remaining = hasRemaining
-    ? toNonNegativeInt(safe[LESSON_REMAINING_FIELD])
+    ? toNonNegativeInt(remainingSource)
     : Math.max(0, total - used);
   const normalizedUsed = hasUsed ? used : Math.max(0, total - remaining);
   const normalizedTotal = hasTotal ? total : (remaining + normalizedUsed);
@@ -304,6 +339,9 @@ const adjustStudentLessonPackage = async (studentId, delta) => {
         [LESSON_TOTAL_FIELD]: nextTotal,
         [LESSON_REMAINING_FIELD]: nextRemaining,
         [LESSON_USED_FIELD]: nextUsed,
+        [LEGACY_LESSON_TOTAL_FIELD]: nextTotal,
+        [LEGACY_LESSON_REMAINING_FIELD]: nextRemaining,
+        [LEGACY_LESSON_USED_FIELD]: nextUsed,
         lessonUpdatedAt: db.serverDate(),
         updatedAt: db.serverDate(),
       },
@@ -329,18 +367,116 @@ const normalizePhone = (phone) => String(phone || "").replace(/\s+/g, "");
 
 const isValidPhone = (phone) => /^1\d{10}$/.test(phone);
 
+const PASSWORD_MIN_LENGTH = 6;
+const PASSWORD_MAX_LENGTH = 32;
+const PASSWORD_HASH_ALGO = "sha256";
+const PASSWORD_HASH_SALT = String(process.env.PASSWORD_HASH_SALT || "aiwork_pwd_v1").trim();
+const DEFAULT_LOGIN_PASSWORD = "123456";
+
+const normalizePassword = (value) => String(value || "").trim();
+
+const isValidPassword = (password) => {
+  const text = normalizePassword(password);
+  return text.length >= PASSWORD_MIN_LENGTH && text.length <= PASSWORD_MAX_LENGTH;
+};
+
+const hashPassword = (password) =>
+  crypto
+    .createHash(PASSWORD_HASH_ALGO)
+    .update(`${PASSWORD_HASH_SALT}:${normalizePassword(password)}`)
+    .digest("hex");
+
+const LOGIN_USER_QUERY_FIELDS = {
+  _id: true,
+  name: true,
+  nickName: true,
+  phone: true,
+  openid: true,
+  _openid: true,
+  avatarUrl: true,
+  role: true,
+  status: true,
+  level: true,
+  adminAccess: true,
+  coachId: true,
+  coachid: true,
+  coachIds: true,
+  coachids: true,
+  joinDate: true,
+  studentSince: true,
+  roleUpdatedAt: true,
+  createdAt: true,
+  updatedAt: true,
+  passwordHash: true,
+};
+
+const TRUE_FLAG_SET = new Set(["1", "true", "yes", "y", "on"]);
+
+const isTrueFlag = (value) => {
+  if (value === true) {
+    return true;
+  }
+  if (value === false || value === null || typeof value === "undefined") {
+    return false;
+  }
+  return TRUE_FLAG_SET.has(String(value).trim().toLowerCase());
+};
+
 const normalizeRole = (role) => {
   const raw = String(role || "").trim().toLowerCase();
-  if (raw === "admin") {
+  if (raw === "admin" || raw === "administrator" || raw === "管理员" || raw === "管理員") {
     return "admin";
   }
-  if (raw === "coach") {
+  if (raw === "coach" || raw === "教练" || raw === "教練") {
     return "coach";
   }
-  if (raw === "student") {
+  if (raw === "student" || raw === "学员" || raw === "學員") {
     return "student";
   }
   return "user";
+};
+
+const normalizeRoleToken = (value) => {
+  const role = normalizeRole(value);
+  return role || "";
+};
+
+const normalizeRoleArray = (value) => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value
+    .map((item) => normalizeRoleToken(item))
+    .filter(Boolean);
+};
+
+const collectUserRoleTokens = (user) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  return Array.from(new Set([
+    normalizeRoleToken(safeUser.role),
+    ...normalizeRoleArray(safeUser.roles),
+    ...normalizeRoleArray(safeUser.roleList),
+    ...normalizeRoleArray(safeUser.permissions),
+  ].filter(Boolean)));
+};
+
+const hasAdminAccess = (user) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  if (isTrueFlag(safeUser.adminAccess) || isTrueFlag(safeUser.isAdmin) || isTrueFlag(safeUser.admin)) {
+    return true;
+  }
+  const roleTokens = collectUserRoleTokens(safeUser);
+  return roleTokens.includes("admin");
+};
+
+const hasCoachRole = (user) => {
+  const roleTokens = collectUserRoleTokens(user);
+  return roleTokens.includes("coach");
+};
+
+const hasStudentRole = (user) => {
+  const roleTokens = collectUserRoleTokens(user);
+  return roleTokens.includes("student") || roleTokens.includes("user");
 };
 
 const normalizeAvatarUrl = (value) => {
@@ -362,6 +498,205 @@ const normalizeIdList = (value) => {
   return value
     .map((item) => String(item || "").trim())
     .filter(Boolean);
+};
+
+const mergeUniqueIdList = (...inputList) => {
+  const set = new Set();
+  (inputList || []).forEach((list) => {
+    const arr = Array.isArray(list) ? list : [list];
+    arr.forEach((item) => {
+      const id = String(item || "").trim();
+      if (id) {
+        set.add(id);
+      }
+    });
+  });
+  return Array.from(set);
+};
+
+const extractUserCoachIds = (user, event) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  const safeEvent = event && typeof event === "object" ? event : {};
+  return mergeUniqueIdList(
+    normalizeIdList(safeEvent.coachIds),
+    normalizeIdList(safeEvent.coachIDs),
+    safeEvent.coachId,
+    safeEvent.coachID,
+    normalizeIdList(safeEvent.coachOwnerIds),
+    normalizeIdList(safeEvent.coachOwnerIDs),
+    safeEvent.coachOwnerId,
+    safeEvent.coachOwnerID,
+    normalizeIdList(safeUser.coachIds),
+    normalizeIdList(safeUser.coachIDs),
+    normalizeIdList(safeUser.coachids),
+    safeUser.coachId,
+    safeUser.coachID,
+    safeUser.coachid,
+    normalizeIdList(safeUser.coachOwnerIds),
+    normalizeIdList(safeUser.coachOwnerIDs),
+    safeUser.coachOwnerId,
+    safeUser.coachOwnerID
+  );
+};
+
+const extractUserAdminOwnerIds = (user, event) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  const safeEvent = event && typeof event === "object" ? event : {};
+  return mergeUniqueIdList(
+    normalizeIdList(safeEvent.adminOwnerIds),
+    normalizeIdList(safeEvent.adminOwnerIDs),
+    safeEvent.adminOwnerId,
+    safeEvent.adminOwnerID,
+    normalizeIdList(safeEvent.ownerIds),
+    normalizeIdList(safeEvent.ownerIDs),
+    safeEvent.ownerId,
+    safeEvent.ownerID,
+    normalizeIdList(safeUser[ADMIN_OWNER_IDS_FIELD]),
+    normalizeIdList(safeUser.adminOwnerIDs),
+    safeUser[ADMIN_OWNER_ID_FIELD],
+    safeUser.adminOwnerID,
+    normalizeIdList(safeUser.ownerIds),
+    normalizeIdList(safeUser.ownerIDs),
+    safeUser.ownerId,
+    safeUser.ownerID
+  );
+};
+
+const buildAdminOwnerPatch = (ownerIds) => {
+  const ids = mergeUniqueIdList(ownerIds);
+  return {
+    [ADMIN_OWNER_ID_FIELD]: ids[0] || "",
+    [ADMIN_OWNER_IDS_FIELD]: ids,
+    ownerId: ids[0] || "",
+    ownerIds: ids,
+    ownerID: ids[0] || "",
+    ownerIDs: ids,
+  };
+};
+
+const isManagedByAdminOwner = (doc, adminUserId) => {
+  const safeAdminId = String(adminUserId || "").trim();
+  if (!safeAdminId) {
+    return false;
+  }
+  const targetId = String(doc && (doc._id || doc.id) ? (doc._id || doc.id) : "").trim();
+  if (targetId && targetId === safeAdminId) {
+    return true;
+  }
+  const ownerIds = extractUserAdminOwnerIds(doc, null);
+  return ownerIds.includes(safeAdminId);
+};
+
+const queryManagedCoachIdsByAdmin = async (adminUser) => {
+  const adminId = String(adminUser && adminUser._id ? adminUser._id : "").trim();
+  if (!adminId) {
+    return [];
+  }
+  const adminOpenId = String(adminUser && (adminUser.openid || adminUser._openid) ? (adminUser.openid || adminUser._openid) : "").trim();
+  const adminPhone = normalizePhone(adminUser && adminUser.phone ? adminUser.phone : "");
+  const scopedOwnerIds = mergeUniqueIdList(
+    adminId,
+    adminOpenId,
+    adminPhone,
+    extractUserAdminOwnerIds(adminUser, null)
+  );
+  if (!scopedOwnerIds.length) {
+    return [];
+  }
+  const _ = db.command;
+  const where = _.and([
+    { role: _.in(["coach", "admin", "Coach", "Admin", "COACH", "ADMIN", "教练", "教練", "管理员", "管理員"]) },
+    _.or([
+      { [ADMIN_OWNER_ID_FIELD]: _.in(scopedOwnerIds) },
+      { [ADMIN_OWNER_IDS_FIELD]: _.in(scopedOwnerIds) },
+      { adminOwnerID: _.in(scopedOwnerIds) },
+      { adminOwnerIDs: _.in(scopedOwnerIds) },
+      { ownerId: _.in(scopedOwnerIds) },
+      { ownerIds: _.in(scopedOwnerIds) },
+      { ownerID: _.in(scopedOwnerIds) },
+      { ownerIDs: _.in(scopedOwnerIds) },
+    ]),
+  ]);
+  const res = await db.collection(USER_COLLECTION).where(where).limit(1000).get().catch(() => ({ data: [] }));
+  const list = Array.isArray(res && res.data) ? res.data : [];
+  const ids = mergeUniqueIdList(
+    list.map((item) => String(item && item._id ? item._id : "").trim()),
+    adminId
+  );
+  return ids.filter(Boolean);
+};
+
+const filterCoachIdsByAdminScope = async (adminUser, coachIds) => {
+  const ids = mergeUniqueIdList(coachIds);
+  const managedIds = await queryManagedCoachIdsByAdmin(adminUser);
+  if (!managedIds.length) {
+    return [];
+  }
+  const managedSet = new Set(managedIds);
+  if (!ids.length) {
+    return Array.from(managedSet);
+  }
+  return ids.filter((id) => managedSet.has(String(id || "").trim()));
+};
+
+const queryCoachUsersByAdminOwnerIds = async (ownerIds) => {
+  const ids = mergeUniqueIdList(ownerIds);
+  if (!ids.length) {
+    return [];
+  }
+  const _ = db.command;
+  const where = _.and([
+    { role: _.in(["coach", "admin", "Coach", "Admin", "COACH", "ADMIN", "教练", "教練", "管理员", "管理員"]) },
+    _.or([
+      { [ADMIN_OWNER_ID_FIELD]: _.in(ids) },
+      { adminOwnerID: _.in(ids) },
+      { [ADMIN_OWNER_IDS_FIELD]: _.in(ids) },
+      { adminOwnerIDs: _.in(ids) },
+      { ownerId: _.in(ids) },
+      { ownerID: _.in(ids) },
+      { ownerIds: _.in(ids) },
+      { ownerIDs: _.in(ids) },
+    ]),
+  ]);
+  const res = await db.collection(USER_COLLECTION).where(where).limit(1000).get().catch(() => ({ data: [] }));
+  return Array.isArray(res && res.data) ? res.data : [];
+};
+
+const queryPeerCoachIdsByCoach = async (coachUser) => {
+  const selfId = String(coachUser && coachUser._id ? coachUser._id : "").trim();
+  if (!selfId) {
+    return [];
+  }
+  const ownerIds = extractUserAdminOwnerIds(coachUser, null);
+  if (!ownerIds.length) {
+    return [selfId];
+  }
+  const peers = await queryCoachUsersByAdminOwnerIds(ownerIds);
+  const peerIds = peers
+    .map((item) => String(item && item._id ? item._id : "").trim())
+    .filter(Boolean);
+  return mergeUniqueIdList(selfId, peerIds);
+};
+
+const isStudentManagedByAdmin = async (adminUser, studentDoc) => {
+  const adminId = String(adminUser && adminUser._id ? adminUser._id : "").trim();
+  if (!adminId) {
+    return false;
+  }
+  const safeStudent = studentDoc && typeof studentDoc === "object" ? studentDoc : {};
+  const role = normalizeRole(safeStudent.role);
+  if (role !== "student" && role !== "user") {
+    return false;
+  }
+  if (isManagedByAdminOwner(safeStudent, adminId)) {
+    return true;
+  }
+  const studentCoachIds = extractUserCoachIds(safeStudent, null);
+  if (!studentCoachIds.length) {
+    return false;
+  }
+  const managedCoachIds = await filterCoachIdsByAdminScope(adminUser, studentCoachIds);
+  return managedCoachIds.length > 0;
 };
 
 const normalizeOpenIdList = (value) => normalizeIdList(value);
@@ -398,13 +733,25 @@ const normalizeMediaVideo = (video) => {
     if (!fileID) {
       return null;
     }
-    return {
+    const poster = String(
+      video.poster
+      || video.posterFileID
+      || video.posterUrl
+      || video.cover
+      || video.thumb
+      || ""
+    ).trim();
+    const normalized = {
       fileID,
       duration: resolveNumber(video.duration),
       size: resolveNumber(video.size),
       width: resolveNumber(video.width),
       height: resolveNumber(video.height),
     };
+    if (poster) {
+      normalized.poster = poster;
+    }
+    return normalized;
   }
   return null;
 };
@@ -472,26 +819,89 @@ const stringifyDate = (dateObj) => {
 };
 
 const resolveCurrentUser = async (event) => {
+  const safeEvent = event && typeof event === "object" ? event : {};
   const wxContext = cloud.getWXContext();
   const openid = wxContext && wxContext.OPENID ? String(wxContext.OPENID).trim() : "";
-  const eventUserId = event && event.userId ? String(event.userId).trim() : "";
+  const eventUserId = safeEvent && safeEvent.userId ? String(safeEvent.userId).trim() : "";
+  const preferEventUserId = !!(safeEvent.forceStudentView || safeEvent.preferUserId || safeEvent.forceUserId);
+  const expectedRoleText = String(safeEvent.expectedRole || "").trim().toLowerCase();
+  const roleMatch = (doc) => {
+    const normalized = normalizeRole(doc && doc.role);
+    if (!expectedRoleText) {
+      return true;
+    }
+    if (expectedRoleText === "student" || expectedRoleText === "user") {
+      if (normalized === "student" || normalized === "user") {
+        return true;
+      }
+      // Legacy fallback: role field may be missing, then inspect role tokens.
+      return hasStudentRole(doc);
+    }
+    if (expectedRoleText === "coach") {
+      if (normalized === "coach") {
+        return true;
+      }
+      return hasCoachRole(doc);
+    }
+    if (expectedRoleText === "admin") {
+      if (normalized === "admin") {
+        return true;
+      }
+      return hasAdminAccess(doc);
+    }
+    if (expectedRoleText === "coach_or_admin" || expectedRoleText === "staff") {
+      if (normalized === "coach" || normalized === "admin") {
+        return true;
+      }
+      return hasCoachRole(doc) || hasAdminAccess(doc);
+    }
+    return true;
+  };
   let user = null;
 
-  if (openid) {
-    const byOpenIdRes = await db.collection(USER_COLLECTION).where({ openid }).limit(1).get();
+  if (preferEventUserId && eventUserId) {
+    try {
+      const byIdRes = await db.collection(USER_COLLECTION).doc(eventUserId).get();
+      const byIdUser = byIdRes && byIdRes.data ? byIdRes.data : null;
+      const byIdOpenid = String((byIdUser && (byIdUser.openid || byIdUser._openid)) || "").trim();
+      if (byIdUser && roleMatch(byIdUser) && (!openid || !byIdOpenid || byIdOpenid === openid)) {
+        user = byIdUser;
+      } else {
+        user = null;
+      }
+    } catch (e) {
+      user = null;
+    }
+  }
+
+  if (!user && openid) {
+    const _ = db.command;
+    const byOpenIdRes = await db.collection(USER_COLLECTION).where(_.or([
+      { openid },
+      { _openid: openid },
+    ])).limit(20).get();
     const byOpenIdList = byOpenIdRes && byOpenIdRes.data ? byOpenIdRes.data : [];
     if (byOpenIdList.length) {
-      user = byOpenIdList[0];
+      const preferred = byOpenIdList.find((item) => roleMatch(item));
+      user = preferred || (expectedRoleText ? null : byOpenIdList[0]);
     }
   }
 
   if (!user && eventUserId) {
     try {
       const byIdRes = await db.collection(USER_COLLECTION).doc(eventUserId).get();
-      user = byIdRes && byIdRes.data ? byIdRes.data : null;
+      const byIdUser = byIdRes && byIdRes.data ? byIdRes.data : null;
+      user = roleMatch(byIdUser) ? byIdUser : null;
     } catch (e) {
       user = null;
     }
+  }
+
+  if (user && !user.openid && user._openid) {
+    user = {
+      ...user,
+      openid: String(user._openid || "").trim(),
+    };
   }
 
   if (user && openid && !user.openid) {
@@ -507,6 +917,10 @@ const resolveCurrentUser = async (event) => {
     };
   }
 
+  if (user && user._id) {
+    user = await ensureUserIntegrity(user, openid);
+  }
+
   return {
     user,
     openid,
@@ -516,13 +930,54 @@ const resolveCurrentUser = async (event) => {
 const resolveScheduleActorUser = async (event) => {
   const safeEvent = event && typeof event === "object" ? event : {};
   const requestedUserId = String(safeEvent.userId || "").trim();
+  const forceStudentView = !!(safeEvent.forceStudentView || safeEvent.forceStudent);
+  const expectedRole = String(safeEvent.expectedRole || (forceStudentView ? "student" : "")).trim().toLowerCase();
+  const getUserOpenid = (userDoc) =>
+    String((userDoc && (userDoc.openid || userDoc._openid)) || "").trim();
+  const matchesExpectedRole = (doc) => {
+    const normalized = normalizeRole(doc && doc.role);
+    if (!expectedRole) {
+      return true;
+    }
+    if (expectedRole === "student" || expectedRole === "user") {
+      if (normalized === "student" || normalized === "user") {
+        return true;
+      }
+      return hasStudentRole(doc);
+    }
+    if (expectedRole === "coach") {
+      if (normalized === "coach") {
+        return true;
+      }
+      return hasCoachRole(doc);
+    }
+    if (expectedRole === "admin") {
+      if (normalized === "admin") {
+        return true;
+      }
+      return hasAdminAccess(doc);
+    }
+    if (expectedRole === "coach_or_admin" || expectedRole === "staff") {
+      if (normalized === "coach" || normalized === "admin") {
+        return true;
+      }
+      return hasCoachRole(doc) || hasAdminAccess(doc);
+    }
+    return true;
+  };
 
   const buildResult = (user, actorOpenid) => ({
     user: user || null,
     actorOpenid: String(actorOpenid || "").trim(),
   });
 
-  const { user: currentUser, openid } = await resolveCurrentUser({});
+  const currentResolveEvent = {
+    ...(safeEvent && typeof safeEvent === "object" ? safeEvent : {}),
+  };
+  if (expectedRole) {
+    currentResolveEvent.expectedRole = expectedRole;
+  }
+  const { user: currentUser, openid } = await resolveCurrentUser(currentResolveEvent);
   const selfOpenid = String(openid || (currentUser && currentUser.openid) || "").trim();
 
   if (!currentUser || !currentUser._id) {
@@ -531,7 +986,17 @@ const resolveScheduleActorUser = async (event) => {
     }
     const byIdRes = await db.collection(USER_COLLECTION).doc(requestedUserId).get().catch(() => null);
     const byIdUser = byIdRes && byIdRes.data ? byIdRes.data : null;
-    return buildResult(byIdUser, String((byIdUser && byIdUser.openid) || "").trim());
+    if (!byIdUser || !byIdUser._id) {
+      return buildResult(null, "");
+    }
+    if (!matchesExpectedRole(byIdUser)) {
+      return buildResult(null, "");
+    }
+    const targetOpenid = getUserOpenid(byIdUser);
+    if (selfOpenid && targetOpenid && targetOpenid !== selfOpenid) {
+      return buildResult(null, "");
+    }
+    return buildResult(byIdUser, targetOpenid || selfOpenid);
   }
 
   const currentId = String(currentUser._id || "").trim();
@@ -539,13 +1004,21 @@ const resolveScheduleActorUser = async (event) => {
     return buildResult(currentUser, selfOpenid);
   }
 
+  const requestedRes = await db.collection(USER_COLLECTION).doc(requestedUserId).get().catch(() => null);
+  const requestedUser = requestedRes && requestedRes.data ? requestedRes.data : null;
+  if (requestedUser && requestedUser._id) {
+    const requestedOpenid = getUserOpenid(requestedUser);
+    if (selfOpenid && requestedOpenid && requestedOpenid === selfOpenid && matchesExpectedRole(requestedUser)) {
+      return buildResult(requestedUser, requestedOpenid);
+    }
+  }
+
   const currentRole = normalizeRole(currentUser.role);
   if (currentRole !== "coach" && currentRole !== "admin") {
     return buildResult(currentUser, selfOpenid);
   }
 
-  const targetRes = await db.collection(USER_COLLECTION).doc(requestedUserId).get().catch(() => null);
-  const targetUser = targetRes && targetRes.data ? targetRes.data : null;
+  const targetUser = requestedUser || null;
   if (!targetUser || !targetUser._id) {
     return buildResult(currentUser, selfOpenid);
   }
@@ -561,26 +1034,66 @@ const resolveScheduleActorUser = async (event) => {
       return buildResult(currentUser, selfOpenid);
     }
   }
+  if (!matchesExpectedRole(targetUser)) {
+    return buildResult(currentUser, selfOpenid);
+  }
 
-  return buildResult(targetUser, String(targetUser.openid || "").trim());
+  return buildResult(targetUser, getUserOpenid(targetUser));
+};
+
+const buildNotificationReceiverFilterByIdentities = (userIds, openids) => {
+  const idList = mergeUniqueIdList(userIds);
+  const openidList = normalizeOpenIdList(openids);
+  const _ = db.command;
+  const whereList = [];
+  if (idList.length === 1) {
+    whereList.push({ receiverUserId: idList[0] });
+  } else if (idList.length > 1) {
+    whereList.push({ receiverUserId: _.in(idList) });
+  }
+  if (openidList.length === 1) {
+    whereList.push({ receiverOpenId: openidList[0] });
+  } else if (openidList.length > 1) {
+    whereList.push({ receiverOpenId: _.in(openidList) });
+  }
+  if (!whereList.length) {
+    return null;
+  }
+  return whereList.length > 1 ? _.or(whereList) : whereList[0];
 };
 
 const buildNotificationReceiverFilter = (userId, openid) => {
-  const _ = db.command;
-  const conditionList = [];
-  if (userId) {
-    conditionList.push({ receiverUserId: userId });
+  return buildNotificationReceiverFilterByIdentities([userId], [openid]);
+};
+
+const isNotificationOwnedByUser = (notificationDoc, userId, openid) => {
+  const safeDoc = notificationDoc && typeof notificationDoc === "object" ? notificationDoc : {};
+  const safeUserId = String(userId || "").trim();
+  const safeOpenid = String(openid || "").trim();
+  const receiverUserId = String(safeDoc.receiverUserId || "").trim();
+  const receiverOpenId = String(safeDoc.receiverOpenId || "").trim();
+  if (receiverUserId && safeUserId && receiverUserId === safeUserId) {
+    return true;
   }
-  if (openid) {
-    conditionList.push({ receiverOpenId: openid });
+  if (receiverOpenId && safeOpenid && receiverOpenId === safeOpenid) {
+    return true;
   }
-  if (!conditionList.length) {
-    return null;
+  return false;
+};
+
+const isNotificationOwnedByAnyIdentity = (notificationDoc, userIds, openids) => {
+  const safeDoc = notificationDoc && typeof notificationDoc === "object" ? notificationDoc : {};
+  const receiverUserId = String(safeDoc.receiverUserId || "").trim();
+  const receiverOpenId = String(safeDoc.receiverOpenId || "").trim();
+  const idList = mergeUniqueIdList(userIds);
+  const openidList = normalizeOpenIdList(openids);
+  if (receiverUserId && idList.includes(receiverUserId)) {
+    return true;
   }
-  if (conditionList.length === 1) {
-    return conditionList[0];
+  if (receiverOpenId && openidList.includes(receiverOpenId)) {
+    return true;
   }
-  return _.or(conditionList);
+  return false;
 };
 
 const appendReadStatusToFilter = (baseFilter, isRead) => {
@@ -626,7 +1139,7 @@ const createNotification = async (payload) => {
       senderOpenId: String(safePayload.senderOpenId || "").trim(),
       senderName: String(safePayload.senderName || "").trim(),
       type: String(safePayload.type || "system").trim() || "system",
-      title: title || "濠电偞鍨甸悧濠冨閸涘瓨鐒绘慨妯夸含閸欌偓",
+      title: title || "系统通知",
       content,
       relatedId: String(safePayload.relatedId || "").trim(),
       relatedType: String(safePayload.relatedType || "").trim(),
@@ -707,6 +1220,16 @@ const sendScheduleBookingSubscribeMessage = async (payload) => {
   return { success: true };
 };
 
+const getSubscribeTemplateConfig = async () => ({
+  success: true,
+  templates: {
+    scheduleBooking: SCHEDULE_BOOKING_SUBSCRIBE_TEMPLATE_ID,
+  },
+  pages: {
+    scheduleBooking: SCHEDULE_BOOKING_SUBSCRIBE_PAGE || DEFAULT_SCHEDULE_BOOKING_SUBSCRIBE_PAGE,
+  },
+});
+
 const getUsersByRole = async (roles) => {
   const list = Array.isArray(roles) ? roles : [];
   const normalizedRoles = list
@@ -722,6 +1245,34 @@ const getUsersByRole = async (roles) => {
   return res && res.data ? res.data : [];
 };
 
+const normalizeNotificationTypeList = (value) =>
+  normalizeIdList(value)
+    .map((item) => String(item || "").trim().toLowerCase())
+    .filter(Boolean);
+
+const appendNotificationTypeFilter = (baseFilter, event) => {
+  const _ = db.command;
+  const safeEvent = event && typeof event === "object" ? event : {};
+  const includeTypes = normalizeNotificationTypeList(safeEvent.includeTypes);
+  const excludeTypes = normalizeNotificationTypeList(safeEvent.excludeTypes)
+    .filter((type) => !includeTypes.includes(type));
+  const conditionList = [baseFilter];
+  if (includeTypes.length === 1) {
+    conditionList.push({ type: includeTypes[0] });
+  } else if (includeTypes.length > 1) {
+    conditionList.push({ type: _.in(includeTypes) });
+  }
+  if (excludeTypes.length === 1) {
+    conditionList.push({ type: _.neq(excludeTypes[0]) });
+  } else if (excludeTypes.length > 1) {
+    conditionList.push({ type: _.nin(excludeTypes) });
+  }
+  if (conditionList.length === 1) {
+    return baseFilter;
+  }
+  return _.and(conditionList);
+};
+
 const listNotifications = async (event) => {
   try {
     const { user, openid } = await resolveCurrentUser(event);
@@ -729,19 +1280,32 @@ const listNotifications = async (event) => {
       return { success: false, message: "user_not_found", notifications: [], unreadCount: 0 };
     }
 
-    const where = buildNotificationReceiverFilter(user._id, openid || user.openid);
+    const role = normalizeRole(user.role);
+    const studentContext = (role === "student" || role === "user")
+      ? await resolveStudentViewContext(user, {
+        ...(event && typeof event === "object" ? event : {}),
+        strictIdentity: false,
+      }).catch(() => null)
+      : null;
+    const where = studentContext
+      ? buildNotificationReceiverFilterByIdentities(
+        studentContext.studentIds,
+        mergeUniqueIdList(studentContext.studentOpenIds, openid || user.openid || user._openid || "")
+      )
+      : buildNotificationReceiverFilter(user._id, openid || user.openid);
     if (!where) {
       return { success: true, notifications: [], unreadCount: 0 };
     }
 
+    const typedWhere = appendNotificationTypeFilter(where, event);
     const listRes = await db.collection(NOTIFICATION_COLLECTION)
-      .where(where)
+      .where(typedWhere)
       .orderBy("createdAt", "desc")
       .limit(NOTIFICATION_FETCH_LIMIT)
       .get()
       .catch(() => ({ data: [] }));
     const unreadRes = await db.collection(NOTIFICATION_COLLECTION)
-      .where(appendReadStatusToFilter(where, false))
+      .where(appendReadStatusToFilter(typedWhere, false))
       .count()
       .catch(() => ({ total: 0 }));
 
@@ -751,7 +1315,7 @@ const listNotifications = async (event) => {
       notifications: list.map((item) => ({
         id: item._id || "",
         type: item.type || "system",
-        title: item.title || "濠电偞鍨甸悧濠冨閸涘瓨鐒绘慨妯夸含閸欌偓",
+        title: item.title || "系统通知",
         content: item.content || "",
         senderName: item.senderName || "",
         relatedId: item.relatedId || "",
@@ -791,12 +1355,24 @@ const markNotificationRead = async (event) => {
       return { success: false, message: "notification_not_found" };
     }
 
-    const belongsToCurrentUser = isSameUser(
-      String(doc.receiverUserId || ""),
-      String(doc.receiverOpenId || ""),
-      String(user._id || ""),
-      String(openid || user.openid || "")
-    );
+    const role = normalizeRole(user.role);
+    const studentContext = (role === "student" || role === "user")
+      ? await resolveStudentViewContext(user, {
+        ...(event && typeof event === "object" ? event : {}),
+        strictIdentity: false,
+      }).catch(() => null)
+      : null;
+    const belongsToCurrentUser = studentContext
+      ? isNotificationOwnedByAnyIdentity(
+        doc,
+        studentContext.studentIds,
+        mergeUniqueIdList(studentContext.studentOpenIds, openid || user.openid || user._openid || "")
+      )
+      : isNotificationOwnedByUser(
+        doc,
+        String(user._id || ""),
+        String(openid || user.openid || "")
+      );
     if (!belongsToCurrentUser) {
       return { success: false, message: "permission_denied" };
     }
@@ -827,7 +1403,19 @@ const markAllNotificationsRead = async (event) => {
       return { success: false, message: "user_not_found" };
     }
 
-    const where = buildNotificationReceiverFilter(user._id, openid || user.openid);
+    const role = normalizeRole(user.role);
+    const studentContext = (role === "student" || role === "user")
+      ? await resolveStudentViewContext(user, {
+        ...(event && typeof event === "object" ? event : {}),
+        strictIdentity: false,
+      }).catch(() => null)
+      : null;
+    const where = studentContext
+      ? buildNotificationReceiverFilterByIdentities(
+        studentContext.studentIds,
+        mergeUniqueIdList(studentContext.studentOpenIds, openid || user.openid || user._openid || "")
+      )
+      : buildNotificationReceiverFilter(user._id, openid || user.openid);
     if (!where) {
       return { success: true, updated: 0 };
     }
@@ -864,12 +1452,25 @@ const getNotificationUnreadCount = async (event) => {
       return { success: false, message: "user_not_found", unreadCount: 0 };
     }
 
-    const where = buildNotificationReceiverFilter(user._id, openid || user.openid);
+    const role = normalizeRole(user.role);
+    const studentContext = (role === "student" || role === "user")
+      ? await resolveStudentViewContext(user, {
+        ...(event && typeof event === "object" ? event : {}),
+        strictIdentity: false,
+      }).catch(() => null)
+      : null;
+    const where = studentContext
+      ? buildNotificationReceiverFilterByIdentities(
+        studentContext.studentIds,
+        mergeUniqueIdList(studentContext.studentOpenIds, openid || user.openid || user._openid || "")
+      )
+      : buildNotificationReceiverFilter(user._id, openid || user.openid);
     if (!where) {
       return { success: true, unreadCount: 0 };
     }
+    const typedWhere = appendNotificationTypeFilter(where, event);
     const res = await db.collection(NOTIFICATION_COLLECTION)
-      .where(appendReadStatusToFilter(where, false))
+      .where(appendReadStatusToFilter(typedWhere, false))
       .count();
     return {
       success: true,
@@ -921,12 +1522,12 @@ const createCommunityBlockedResult = (muteInfo) => ({
 
 const getAuthorNameByRole = (role) => {
   if (role === "admin") {
-    return "管理员";
+    return "Admin";
   }
   if (role === "coach") {
-    return "教练";
+    return "Coach";
   }
-  return "学员";
+  return "Student";
 };
 
 const buildAuthorFromUser = (user, openid) => {
@@ -952,8 +1553,7 @@ const createCommunityActivity = async (text, relatedId, extra) => {
   }
   const safeExtra = extra && typeof extra === "object" ? extra : {};
   await db.collection(ACTIVITY_COLLECTION).add({
-    data: {
-      icon: "📣",
+    data: {      icon: "\uD83D\uDCE3",
       text,
       relatedType: "community_post",
       relatedId: relatedId || "",
@@ -968,15 +1568,39 @@ const createCommunityPost = async (event) => {
   try {
     const title = event && event.title ? String(event.title).trim() : "";
     const content = event && event.content ? String(event.content).trim() : "";
+
+    if (title) {
+      try {
+        await cloud.openapi.security.msgSecCheck({ content: title.slice(0, 500) });
+      } catch (e) {
+        if (e && e.errCode === 87014) return { success: false, message: "标题包含违规内容，请修改后重试" };
+      }
+    }
+    if (content) {
+      try {
+        await cloud.openapi.security.msgSecCheck({ content: content.slice(0, 500) });
+      } catch (e) {
+        if (e && e.errCode === 87014) return { success: false, message: "内容包含违规信息，请修改后重试" };
+      }
+    }
+
     const tag = event && event.tag ? String(event.tag).trim() : "";
     const images = normalizeMediaImages(event && event.images);
     const video = normalizeMediaVideo(event && event.video);
     const postType = normalizeCommunityPostType(event && event.postType, !!video);
+    const minTitleLength = postType === "video" ? 2 : 3;
+
+    if (postType !== "video") {
+      return { success: false, message: "post_disabled" };
+    }
+    if (!video) {
+      return { success: false, message: "video_required" };
+    }
 
     if (!title) {
       return { success: false, message: "title_required" };
     }
-    if (title.length < 3) {
+    if (title.length < minTitleLength) {
       return { success: false, message: "title_too_short" };
     }
     if (!content && images.length === 0 && !video) {
@@ -996,7 +1620,7 @@ const createCommunityPost = async (event) => {
     const role = normalizeRole(user.role);
     const authorInfo = buildAuthorFromUser(user, openid);
     const isAdminPost = role === "admin";
-    const defaultTag = role === "coach" ? "教练发布" : (isAdminPost ? "管理员发布" : "学员发布");
+        const defaultTag = role === "coach" ? "Coach Post" : (isAdminPost ? "Admin Post" : "Student Post");
     const pinUntil = isAdminPost ? new Date(Date.now() + ONE_DAY_MS) : null;
 
     const addRes = await db.collection(COMMUNITY_POST_COLLECTION).add({
@@ -1027,7 +1651,7 @@ const createCommunityPost = async (event) => {
 
     const postId = addRes && addRes._id ? addRes._id : "";
     if (!isAdminPost) {
-      await createCommunityActivity(`${authorInfo.author.name}???????`, postId, {
+      await createCommunityActivity(`${authorInfo.author.name}\u53d1\u5e03\u4e86\u65b0\u89c6\u9891`, postId, {
         visibleForCoach: true,
         relatedSource: authorInfo.source,
       }).catch(() => {});
@@ -1049,8 +1673,8 @@ const createCommunityPost = async (event) => {
           senderOpenId: authorInfo.openid,
           senderName: authorInfo.author.name,
           type: "community_post_created",
-          title: "?????",
-          content: `${authorInfo.author.name} ??????${title.slice(0, 18)}`,
+          title: "\u89c6\u9891\u5ba1\u6838\u63d0\u9192",
+          content: `${authorInfo.author.name} \u53d1\u5e03\u4e86\u89c6\u9891\uff1a${title.slice(0, 18)}`,
           relatedId: postId,
           relatedType: "community_post",
           relatedPath: `/pages/student/community/detail/detail?id=${postId}`,
@@ -1071,10 +1695,219 @@ const createCommunityPost = async (event) => {
   }
 };
 
+const normalizeCommunityFeedCategory = (value) => {
+  const raw = String(value || "").trim().toLowerCase();
+  if (raw === "latest" || raw === "follow" || raw === "recommend") {
+    return raw;
+  }
+  return "recommend";
+};
+
+const getCommunityFollowIdSets = (user) => {
+  const safe = user && typeof user === "object" ? user : {};
+  return {
+    userIds: new Set(mergeUniqueIdList(
+      safe.followingIds,
+      safe.followingUserIds,
+      safe.followedUserIds,
+      safe.communityFollowingIds,
+      safe.communityFollowingUserIds
+    )),
+    openids: new Set(mergeUniqueIdList(
+      safe.followingOpenIds,
+      safe.followedOpenIds,
+      safe.communityFollowingOpenIds
+    )),
+  };
+};
+
+const getPostPopularityScore = (post) => {
+  const safe = post && typeof post === "object" ? post : {};
+  return resolveNumber(safe.likes || safe.likeCount || 0) * 3
+    + resolveNumber(safe.comments || safe.commentCount || 0) * 2
+    + resolveNumber(safe.views || safe.viewCount || 0);
+};
+
+const isCommunityPostPinned = (post) => {
+  const safe = post && typeof post === "object" ? post : {};
+  const pinUntil = normalizeDateLike(safe.pinUntil);
+  return !!pinUntil && pinUntil.getTime() > Date.now();
+};
+
+const isVideoCommunityPost = (post) => {
+  const safe = post && typeof post === "object" ? post : {};
+  const postType = String(safe.postType || "").trim().toLowerCase();
+  const video = safe.video;
+  const hasVideo = typeof video === "string"
+    ? !!String(video).trim()
+    : !!(video && typeof video === "object" && String(video.fileID || video.url || "").trim());
+  return postType === "video" || hasVideo;
+};
+
+const filterCommunityPostsByKeyword = (posts, keyword) => {
+  const text = String(keyword || "").trim().toLowerCase();
+  const list = Array.isArray(posts) ? posts : [];
+  if (!text) {
+    return list;
+  }
+  return list.filter((item) => {
+    const safe = item && typeof item === "object" ? item : {};
+    const author = safe.author && typeof safe.author === "object" ? safe.author : {};
+    return String(safe.title || "").toLowerCase().includes(text)
+      || String(safe.content || "").toLowerCase().includes(text)
+      || String(safe.tag || "").toLowerCase().includes(text)
+      || String(author.name || safe.authorName || "").toLowerCase().includes(text);
+  });
+};
+
+const sortCommunityPostsForCategory = (posts, category) => {
+  const list = Array.isArray(posts) ? posts.slice() : [];
+  return list.sort((a, b) => {
+    const aPinned = isCommunityPostPinned(a);
+    const bPinned = isCommunityPostPinned(b);
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+    const aTs = getDateTimestamp(a && (a.createdAt || a.time || a.createdTime));
+    const bTs = getDateTimestamp(b && (b.createdAt || b.time || b.createdTime));
+    if (category === "latest") {
+      return bTs - aTs;
+    }
+    const scoreDiff = getPostPopularityScore(b) - getPostPopularityScore(a);
+    if (scoreDiff !== 0) {
+      return scoreDiff;
+    }
+    return bTs - aTs;
+  });
+};
+
+const listCommunityPosts = async (event) => {
+  try {
+    const safeEvent = event && typeof event === "object" ? event : {};
+    const category = normalizeCommunityFeedCategory(safeEvent.category);
+    const limit = Math.max(1, Math.min(resolveNumber(safeEvent.limit || 12), 30));
+    const keyword = String(safeEvent.keyword || "").trim();
+    const { user } = await resolveCurrentUser(event).catch(() => ({ user: null }));
+    const followSets = getCommunityFollowIdSets(user);
+
+    const res = await db.collection(COMMUNITY_POST_COLLECTION)
+      .where({ status: "active" })
+      .orderBy("createdAt", "desc")
+      .limit(100)
+      .get()
+      .catch(() => ({ data: [] }));
+    let posts = res && Array.isArray(res.data) ? res.data : [];
+    posts = posts.filter(isVideoCommunityPost);
+
+    if (category === "follow") {
+      posts = posts.filter((item) => {
+        const authorId = String(item && (item.authorId || item.authorUserId) || "").trim();
+        const authorOpenId = String(item && (item.authorOpenId || item.authorOpenid) || "").trim();
+        return (authorId && followSets.userIds.has(authorId))
+          || (authorOpenId && followSets.openids.has(authorOpenId));
+      });
+    }
+
+    posts = filterCommunityPostsByKeyword(posts, keyword);
+    posts = sortCommunityPostsForCategory(posts, category).slice(0, limit);
+    return {
+      success: true,
+      category,
+      posts,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "list_community_posts_failed",
+      posts: [],
+      errMsg: e,
+    };
+  }
+};
+
+const toggleCommunityFollowAuthor = async (event) => {
+  try {
+    const safeEvent = event && typeof event === "object" ? event : {};
+    const targetAuthorId = String(safeEvent.targetAuthorId || safeEvent.authorId || "").trim();
+    const targetAuthorOpenId = String(safeEvent.targetAuthorOpenId || safeEvent.authorOpenId || "").trim();
+    if (!targetAuthorId && !targetAuthorOpenId) {
+      return { success: false, message: "author_identity_required" };
+    }
+
+    const { user } = await resolveCurrentUser(event);
+    if (!user || !user._id) {
+      return { success: false, message: "user_not_found" };
+    }
+    const selfId = String(user._id || "").trim();
+    const selfOpenId = String(user.openid || user._openid || "").trim();
+    if (
+      (targetAuthorId && targetAuthorId === selfId)
+      || (targetAuthorOpenId && targetAuthorOpenId === selfOpenId)
+    ) {
+      return { success: false, message: "cannot_follow_self" };
+    }
+
+    const followingIds = mergeUniqueIdList(
+      user.followingIds,
+      user.followingUserIds,
+      user.followedUserIds,
+      user.communityFollowingIds,
+      user.communityFollowingUserIds
+    );
+    const followingOpenIds = mergeUniqueIdList(
+      user.followingOpenIds,
+      user.followedOpenIds,
+      user.communityFollowingOpenIds
+    );
+    const alreadyFollowing = (targetAuthorId && followingIds.includes(targetAuthorId))
+      || (targetAuthorOpenId && followingOpenIds.includes(targetAuthorOpenId));
+    const nextFollowing = !alreadyFollowing;
+    const nextIds = nextFollowing && targetAuthorId
+      ? mergeUniqueIdList(followingIds, targetAuthorId)
+      : followingIds.filter((id) => id !== targetAuthorId);
+    const nextOpenIds = nextFollowing && targetAuthorOpenId
+      ? mergeUniqueIdList(followingOpenIds, targetAuthorOpenId)
+      : followingOpenIds.filter((id) => id !== targetAuthorOpenId);
+
+    await db.collection(USER_COLLECTION).doc(selfId).update({
+      data: {
+        followingIds: nextIds,
+        followingUserIds: nextIds,
+        followingOpenIds: nextOpenIds,
+        communityFollowingIds: nextIds,
+        communityFollowingOpenIds: nextOpenIds,
+        updatedAt: db.serverDate(),
+      },
+    });
+
+    return {
+      success: true,
+      following: nextFollowing,
+      followingIds: nextIds,
+      followingOpenIds: nextOpenIds,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "toggle_community_follow_failed",
+      errMsg: e,
+    };
+  }
+};
+
 const addCommunityComment = async (event) => {
   try {
     const postId = event && event.postId ? String(event.postId) : "";
     const content = event && event.content ? String(event.content).trim() : "";
+
+    if (content) {
+      try {
+        await cloud.openapi.security.msgSecCheck({ content: content.slice(0, 500) });
+      } catch (e) {
+        if (e && e.errCode === 87014) return { success: false, message: "评论包含违规内容，请修改后重试" };
+      }
+    }
+
     const images = normalizeMediaImages(event && event.images);
     const parentCommentId = event && event.parentCommentId ? String(event.parentCommentId).trim() : "";
     const replyToNameInput = event && event.replyToName ? String(event.replyToName).trim() : "";
@@ -1150,7 +1983,7 @@ const addCommunityComment = async (event) => {
         parentComment.authorName
         || (parentComment.author && parentComment.author.name)
         || replyToNameInput
-        || "??"
+        || "\u7528\u6237"
       ).trim();
       const replyToAuthorId = String(parentComment.authorId || "").trim();
       const replyToAuthorOpenId = String(parentComment.authorOpenId || "").trim();
@@ -1184,8 +2017,8 @@ const addCommunityComment = async (event) => {
             senderOpenId: authorInfo.openid,
             senderName: authorInfo.author.name,
             type: "community_comment_reply",
-            title: "???????",
-            content: `${authorInfo.author.name} ???????`,
+            title: "\u8bc4\u8bba\u56de\u590d\u901a\u77e5",
+            content: `${authorInfo.author.name} \u56de\u590d\u4e86\u4f60\u7684\u8bc4\u8bba`,
             relatedId: postId,
             relatedType: "community_post",
             relatedPath: postDetailPath,
@@ -1205,8 +2038,8 @@ const addCommunityComment = async (event) => {
             senderOpenId: authorInfo.openid,
             senderName: authorInfo.author.name,
             type: "community_post_reply",
-            title: "???????",
-            content: `${authorInfo.author.name} ???????????`,
+            title: "\u5e16\u5b50\u56de\u590d\u901a\u77e5",
+            content: `${authorInfo.author.name} \u5728\u5e16\u5b50\u4e0b\u56de\u590d\u4e86\u8bc4\u8bba`,
             relatedId: postId,
             relatedType: "community_post",
             relatedPath: postDetailPath,
@@ -1230,8 +2063,8 @@ const addCommunityComment = async (event) => {
             senderOpenId: authorInfo.openid,
             senderName: authorInfo.author.name,
             type: "community_post_comment",
-            title: "???????",
-            content: `${authorInfo.author.name} ???????`,
+            title: "\u5e16\u5b50\u8bc4\u8bba\u901a\u77e5",
+            content: `${authorInfo.author.name} \u8bc4\u8bba\u4e86\u4f60\u7684\u5e16\u5b50`,
             relatedId: postId,
             relatedType: "community_post",
             relatedPath: postDetailPath,
@@ -1397,52 +2230,27 @@ const toggleCommunityLike = async (event) => {
   }
 };
 
-const resolveViolationHistory = (value) => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-  return value
-    .filter((item) => item && typeof item === "object")
-    .slice(-19);
-};
-
-const getUserByDocId = async (docId) => {
-  if (!docId) {
-    return null;
-  }
-  try {
-    const res = await db.collection(USER_COLLECTION).doc(docId).get();
-    return res && res.data ? res.data : null;
-  } catch (e) {
-    return null;
-  }
-};
-
-const getUserByOpenId = async (openid) => {
-  if (!openid) {
-    return null;
-  }
-  const res = await db.collection(USER_COLLECTION).where({ openid }).limit(1).get();
-  const list = res && res.data ? res.data : [];
-  return list.length ? list[0] : null;
-};
-
 const moderateCommunityPost = async (event) => {
   try {
+    const safeEvent = event && typeof event === "object" ? event : {};
     const postId = event && event.postId ? String(event.postId).trim() : "";
     const reasonRaw = event && event.reason ? String(event.reason).trim() : "";
-    const reason = reasonRaw || "内容违规，已处理";
+    const reason = reasonRaw || "Content violated rules and was removed";
 
     if (!postId) {
       return { success: false, message: "post_id_required" };
     }
 
-    const { user: adminUser } = await resolveCurrentUser(event);
-    const adminRole = normalizeRole(adminUser && adminUser.role);
+    const operatorUserId = String(safeEvent.userId || "").trim();
+    const { user: adminUser } = await resolveCurrentUser({
+      ...safeEvent,
+      expectedRole: "admin",
+      preferUserId: !!operatorUserId,
+    });
     if (!adminUser || !adminUser._id) {
       return { success: false, message: "admin_user_not_found" };
     }
-    if (adminRole !== "admin") {
+    if (!hasAdminAccess(adminUser)) {
       return { success: false, message: "permission_denied" };
     }
 
@@ -1454,113 +2262,362 @@ const moderateCommunityPost = async (event) => {
 
     await db.collection(COMMUNITY_POST_COLLECTION).doc(postId).remove();
 
-    const authorId = String(postDoc.authorId || "").trim();
-    const authorOpenId = String(postDoc.authorOpenId || "").trim();
-    let targetUser = await getUserByDocId(authorId);
-    if (!targetUser) {
-      targetUser = await getUserByOpenId(authorOpenId);
-    }
-
-    let warningApplied = false;
-    let warningCount = 0;
-    let blockedUntil = "";
-    let muted = false;
-    let targetUserId = "";
-
-    if (targetUser && targetUser._id) {
-      warningApplied = true;
-      targetUserId = targetUser._id;
-
-      const now = new Date();
-      const currentWarningCount = resolveNumber(
-        targetUser.communityWarningCount || targetUser.warningCount || 0
-      );
-      warningCount = currentWarningCount + 1;
-
-      const currentViolationCount = resolveNumber(targetUser.communityViolationCount || 0);
-      const nextViolationCount = currentViolationCount + 1;
-      const existingMutedUntil = normalizeDateLike(targetUser.communityMutedUntil);
-      let muteHours = COMMUNITY_MUTE_HOURS_BASE;
-      if (warningCount >= COMMUNITY_MUTE_THRESHOLD_EXTREME) {
-        muteHours = COMMUNITY_MUTE_HOURS_EXTREME;
-      } else if (warningCount >= COMMUNITY_MUTE_THRESHOLD) {
-        muteHours = COMMUNITY_MUTE_HOURS_SEVERE;
-      }
-      const baseDate = existingMutedUntil && existingMutedUntil.getTime() > now.getTime()
-        ? existingMutedUntil
-        : now;
-      const nextMutedUntil = new Date(baseDate.getTime() + muteHours * 60 * 60 * 1000);
-
-      muted = true;
-      blockedUntil = muted ? stringifyDate(nextMutedUntil) : "";
-      const history = resolveViolationHistory(targetUser.communityViolationHistory);
-      history.push({
-        postId,
-        reason,
-        adminId: adminUser._id,
-        at: now,
-      });
-
-      const updatePayload = {
-        warningCount,
-        communityWarningCount: warningCount,
-        communityViolationCount: nextViolationCount,
-        lastViolationReason: reason,
-        lastViolationAt: now,
-        communityViolationHistory: history,
-        updatedAt: db.serverDate(),
-      };
-      updatePayload.communityMutedUntil = nextMutedUntil;
-      if (warningCount >= COMMUNITY_MUTE_THRESHOLD_EXTREME) {
-        updatePayload.communityMuteReason = "??????7??????????30?";
-      } else if (warningCount >= COMMUNITY_MUTE_THRESHOLD) {
-        updatePayload.communityMuteReason = "??????3??????????2?";
-      } else {
-        updatePayload.communityMuteReason = "??????????2??";
-      }
-      updatePayload.communityMuteDurationHours = muteHours;
-
-      await db.collection(USER_COLLECTION).doc(targetUser._id).update({
-        data: updatePayload,
-      });
-
-      await createNotification({
-        receiverUserId: targetUser._id,
-        receiverOpenId: targetUser.openid || "",
-        senderUserId: adminUser._id,
-        senderOpenId: adminUser.openid || "",
-        senderName: adminUser.name || "???",
-        type: "community_violation_warning",
-        title: "????????",
-        content: updatePayload.communityMuteReason || "?????????????????",
-        relatedId: postId,
-        relatedType: "community_post",
-        relatedPath: `/pages/student/community/list/list`,
-        extra: {
-          reason,
-          warningCount,
-          blockedUntil,
-        },
-      }).catch(() => null);
-    }
-
     await createCommunityActivity(
-      `${adminUser.name || "???"}???????`,
+      `${adminUser.name || "\u7ba1\u7406\u5458"}\u5904\u7406\u4e86\u8fdd\u89c4\u5e16\u5b50`,
       postId
     ).catch(() => {});
 
     return {
       success: true,
-      warningApplied,
-      warningCount,
-      muted,
-      blockedUntil,
-      targetUserId,
+      removed: true,
+      reason,
+      postId,
     };
   } catch (e) {
     return {
       success: false,
       message: e && e.message ? e.message : "moderate_post_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const loginByPhonePassword = async (event) => {
+  try {
+    const phone = normalizePhone(event && event.phone);
+    const password = normalizePassword(event && event.password);
+    if (!isValidPhone(phone)) {
+      return { success: false, message: "invalid_phone" };
+    }
+    if (!isValidPassword(password)) {
+      return { success: false, message: "password_too_short" };
+    }
+
+    const queryRes = await db.collection(USER_COLLECTION)
+      .where({ phone })
+      .field(LOGIN_USER_QUERY_FIELDS)
+      .limit(20)
+      .get()
+      .catch(() => ({ data: [] }));
+    const list = Array.isArray(queryRes && queryRes.data) ? queryRes.data : [];
+    let user = list.find((item) => hasStudentRole(item) || hasCoachRole(item) || hasAdminAccess(item)) || list[0] || null;
+    let created = false;
+
+    if (!user || !user._id) {
+      const defaultName = buildRoleSetDefaultName(phone);
+      const addRes = await db.collection(USER_COLLECTION).add({
+        data: {
+          name: defaultName,
+          nickName: defaultName,
+          phone,
+          openid: "",
+          avatarUrl: "",
+          role: "user",
+          status: "active",
+          level: 0,
+          adminAccess: false,
+          coachId: "",
+          coachIds: [],
+          joinDate: "",
+          studentSince: "",
+          roleUpdatedAt: "",
+          passwordHash: hashPassword(password),
+          passwordUpdatedAt: db.serverDate(),
+          createdAt: db.serverDate(),
+          updatedAt: db.serverDate(),
+        },
+      });
+      const userId = String(addRes && addRes._id ? addRes._id : "").trim();
+      if (!userId) {
+        return { success: false, message: "account_auto_register_failed" };
+      }
+      user = {
+        _id: userId,
+        name: defaultName,
+        nickName: defaultName,
+        phone,
+        openid: "",
+        avatarUrl: "",
+        role: "user",
+        status: "active",
+        level: 0,
+        adminAccess: false,
+        coachId: "",
+        coachIds: [],
+        joinDate: "",
+        studentSince: "",
+        roleUpdatedAt: "",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        passwordHash: hashPassword(password),
+      };
+      created = true;
+    }
+
+    if (String(user.status || "active").trim().toLowerCase() === "disabled") {
+      return { success: false, message: "account_disabled" };
+    }
+
+    let savedHash = String(user.passwordHash || "").trim();
+    if (!savedHash && password === DEFAULT_LOGIN_PASSWORD) {
+      const defaultHash = hashPassword(DEFAULT_LOGIN_PASSWORD);
+      // Do not block login on this write; best-effort backfill to reduce timeout risk.
+      db.collection(USER_COLLECTION).doc(user._id).update({
+        data: {
+          passwordHash: defaultHash,
+          passwordUpdatedAt: db.serverDate(),
+          updatedAt: db.serverDate(),
+        },
+      }).catch(() => null);
+      savedHash = defaultHash;
+    }
+    if (!savedHash) {
+      return { success: false, message: "password_not_set" };
+    }
+    const inputHash = hashPassword(password);
+    if (savedHash !== inputHash) {
+      return { success: false, message: "password_incorrect" };
+    }
+
+    const safeUser = { ...(user || {}) };
+    if (hasOwn(safeUser, "passwordHash")) {
+      delete safeUser.passwordHash;
+    }
+    return {
+      success: true,
+      created,
+      user: safeUser,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "login_by_phone_password_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const changeMyPassword = async (event) => {
+  try {
+    const oldPassword = normalizePassword(event && (event.oldPassword || event.currentPassword));
+    const newPassword = normalizePassword(event && (event.newPassword || event.password));
+    if (!oldPassword) {
+      return { success: false, message: "old_password_required" };
+    }
+    if (!isValidPassword(newPassword)) {
+      return { success: false, message: "password_too_short" };
+    }
+
+    const { user } = await resolveCurrentUser(event || {});
+    if (!user || !user._id) {
+      return { success: false, message: "user_not_found" };
+    }
+    if (String(user.status || "active").trim().toLowerCase() === "disabled") {
+      return { success: false, message: "account_disabled" };
+    }
+
+    const savedHash = String(user.passwordHash || "").trim();
+    if (!savedHash) {
+      return { success: false, message: "password_not_set" };
+    }
+
+    const oldHash = hashPassword(oldPassword);
+    if (oldHash !== savedHash) {
+      return { success: false, message: "old_password_incorrect" };
+    }
+
+    const nextHash = hashPassword(newPassword);
+    if (nextHash === savedHash) {
+      return { success: false, message: "password_same_as_old" };
+    }
+
+    await db.collection(USER_COLLECTION).doc(user._id).update({
+      data: {
+        passwordHash: nextHash,
+        passwordUpdatedAt: db.serverDate(),
+        updatedAt: db.serverDate(),
+      },
+    });
+
+    return { success: true };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "change_my_password_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const resetMyPassword = async (event) => {
+  try {
+    const { user } = await resolveCurrentUser(event || {});
+    if (!user || !user._id) {
+      return { success: false, message: "user_not_found" };
+    }
+    if (String(user.status || "active").trim().toLowerCase() === "disabled") {
+      return { success: false, message: "account_disabled" };
+    }
+
+    const confirmPhone = normalizePhone(event && (event.phone || event.confirmPhone));
+    const userPhone = normalizePhone(user && user.phone);
+    if (confirmPhone && userPhone && confirmPhone !== userPhone) {
+      return { success: false, message: "phone_mismatch" };
+    }
+
+    await db.collection(USER_COLLECTION).doc(user._id).update({
+      data: {
+        passwordHash: hashPassword(DEFAULT_LOGIN_PASSWORD),
+        passwordUpdatedAt: db.serverDate(),
+        updatedAt: db.serverDate(),
+      },
+    });
+
+    return {
+      success: true,
+      defaultPassword: DEFAULT_LOGIN_PASSWORD,
+      needChangeAfterLogin: true,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "reset_my_password_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const resetPasswordByPhone = async (event) => {
+  try {
+    const phone = normalizePhone(event && event.phone);
+    if (!isValidPhone(phone)) {
+      return { success: false, message: "invalid_phone" };
+    }
+
+    const queryRes = await db.collection(USER_COLLECTION).where({ phone }).limit(20).get().catch(() => ({ data: [] }));
+    const list = Array.isArray(queryRes && queryRes.data) ? queryRes.data : [];
+    if (!list.length) {
+      return { success: false, message: "account_not_found" };
+    }
+
+    const user = list.find((item) => hasStudentRole(item) || hasCoachRole(item) || hasAdminAccess(item)) || list[0];
+    if (!user || !user._id) {
+      return { success: false, message: "account_not_found" };
+    }
+    if (String(user.status || "active").trim().toLowerCase() === "disabled") {
+      return { success: false, message: "account_disabled" };
+    }
+
+    await db.collection(USER_COLLECTION).doc(user._id).update({
+      data: {
+        passwordHash: hashPassword(DEFAULT_LOGIN_PASSWORD),
+        passwordUpdatedAt: db.serverDate(),
+        updatedAt: db.serverDate(),
+      },
+    });
+
+    return {
+      success: true,
+      defaultPassword: DEFAULT_LOGIN_PASSWORD,
+      userId: String(user._id || "").trim(),
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "reset_password_by_phone_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const updateMyProfile = async (event) => {
+  try {
+    const safeEvent = event && typeof event === "object" ? event : {};
+    const patchInput = safeEvent.patch && typeof safeEvent.patch === "object"
+      ? safeEvent.patch
+      : {};
+    const fallbackPatch = {
+      name: safeEvent.name,
+      nickName: safeEvent.nickName,
+      avatarUrl: safeEvent.avatarUrl,
+    };
+    const sourcePatch = Object.keys(patchInput).length ? patchInput : fallbackPatch;
+
+    const nextPatch = {};
+    const hasName = Object.prototype.hasOwnProperty.call(sourcePatch, "name");
+    const hasNickName = Object.prototype.hasOwnProperty.call(sourcePatch, "nickName");
+    const hasAvatarUrl = Object.prototype.hasOwnProperty.call(sourcePatch, "avatarUrl");
+
+    if (hasName) {
+      const name = String(sourcePatch.name || "").trim();
+      if (!name) {
+        return { success: false, message: "invalid_name" };
+      }
+      if (name.length > 20) {
+        return { success: false, message: "name_too_long" };
+      }
+      nextPatch.name = name;
+    }
+
+    if (hasNickName) {
+      const nickName = String(sourcePatch.nickName || "").trim();
+      if (!nickName) {
+        return { success: false, message: "invalid_nickname" };
+      }
+      if (nickName.length > 20) {
+        return { success: false, message: "nickname_too_long" };
+      }
+      nextPatch.nickName = nickName;
+    }
+
+    if (hasName && !hasNickName) {
+      nextPatch.nickName = nextPatch.name;
+    }
+
+    if (hasAvatarUrl) {
+      const avatarUrl = String(sourcePatch.avatarUrl || "").trim();
+      if (avatarUrl.length > 1024) {
+        return { success: false, message: "avatar_url_too_long" };
+      }
+      nextPatch.avatarUrl = avatarUrl;
+    }
+
+    if (!Object.keys(nextPatch).length) {
+      return { success: false, message: "empty_profile_patch" };
+    }
+
+    const { user } = await resolveCurrentUser(safeEvent);
+    if (!user || !user._id) {
+      return { success: false, message: "user_not_found" };
+    }
+    if (String(user.status || "active").trim().toLowerCase() === "disabled") {
+      return { success: false, message: "account_disabled" };
+    }
+
+    await db.collection(USER_COLLECTION).doc(user._id).update({
+      data: {
+        ...nextPatch,
+        updatedAt: db.serverDate(),
+      },
+    });
+
+    const latestRes = await db.collection(USER_COLLECTION).doc(user._id).get().catch(() => null);
+    const latestUser = latestRes && latestRes.data ? latestRes.data : {
+      ...user,
+      ...nextPatch,
+    };
+    const safeUser = { ...(latestUser || {}) };
+    if (hasOwn(safeUser, "passwordHash")) {
+      delete safeUser.passwordHash;
+    }
+    return {
+      success: true,
+      user: safeUser,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "update_my_profile_failed",
       errMsg: e,
     };
   }
@@ -1636,10 +2693,34 @@ const assignStudentToCoach = async (event) => {
       return { success: false, message: "student_phone_or_id_required" };
     }
 
+    const { user: operator } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      forceUserId: true,
+      expectedRole: "coach_or_admin",
+    });
+    if (!operator || !operator._id) {
+      return { success: false, message: "permission_denied" };
+    }
+    const operatorRole = normalizeRole(operator.role);
+
     const coachDoc = await db.collection(USER_COLLECTION).doc(coachId).get();
     const coach = coachDoc && coachDoc.data ? coachDoc.data : null;
     if (!coach) {
       return { success: false, message: "coach_not_found" };
+    }
+    const coachRole = normalizeRole(coach.role);
+    if (coachRole !== "coach" && coachRole !== "admin") {
+      return { success: false, message: "coach_not_found" };
+    }
+    const operatorId = String(operator._id || "").trim();
+    if (operatorRole === "coach" && coachId !== operatorId) {
+      return { success: false, message: "permission_denied" };
+    }
+    if (operatorRole === "admin") {
+      const allowedCoachIds = await filterCoachIdsByAdminScope(operator, [coachId]);
+      if (!allowedCoachIds.length && coachId !== operatorId) {
+        return { success: false, message: "permission_denied" };
+      }
     }
 
     let student = null;
@@ -1658,14 +2739,56 @@ const assignStudentToCoach = async (event) => {
     if (student._id === coachId) {
       return { success: false, message: "invalid_student" };
     }
+    const studentRole = normalizeRole(student.role);
+    if (studentRole === "coach" || studentRole === "admin") {
+      return { success: false, message: "invalid_student_role" };
+    }
+
+    const existingCoachId = String(student.coachId || "").trim();
+    const existingCoachIds = mergeUniqueIdList(
+      normalizeIdList(student.coachIds),
+      existingCoachId
+    );
+    const coachAdminOwnerIds = mergeUniqueIdList(
+      extractUserAdminOwnerIds(coach, null),
+      coachRole === "admin" ? coachId : ""
+    );
+    let sharedCoachIds = [coachId];
+    if (coachRole === "admin") {
+      const managedCoachIds = await queryManagedCoachIdsByAdmin(coach).catch(() => []);
+      sharedCoachIds = mergeUniqueIdList(sharedCoachIds, managedCoachIds);
+    } else {
+      const peerCoachIds = await queryPeerCoachIdsByCoach(coach).catch(() => []);
+      sharedCoachIds = mergeUniqueIdList(sharedCoachIds, peerCoachIds);
+    }
+    const scopedCoachIds = mergeUniqueIdList(sharedCoachIds);
+    const existingInScopeCoachIds = existingCoachIds.filter((id) => scopedCoachIds.includes(id));
+    const nextCoachIds = mergeUniqueIdList(existingInScopeCoachIds, scopedCoachIds);
+    const nextCoachId = (existingCoachId && nextCoachIds.includes(existingCoachId))
+      ? existingCoachId
+      : (nextCoachIds[0] || coachId);
+    const studentAdminOwnerIds = coachAdminOwnerIds.length
+      ? coachAdminOwnerIds
+      : mergeUniqueIdList(extractUserAdminOwnerIds(student, null));
+
+    const wasStudent = normalizeRole(student.role) === "student";
+    const hasStudentSince = !!student.studentSince;
+    const alreadyBoundToCoach = existingCoachIds.includes(coachId);
+    const updateData = {
+      role: "student",
+      coachId: nextCoachId,
+      coachIds: nextCoachIds,
+      status: student.status || "active",
+      roleUpdatedAt: db.serverDate(),
+      updatedAt: db.serverDate(),
+      ...buildAdminOwnerPatch(studentAdminOwnerIds),
+    };
+    if (!wasStudent || !hasStudentSince || !alreadyBoundToCoach) {
+      updateData.studentSince = db.serverDate();
+    }
 
     await db.collection(USER_COLLECTION).doc(student._id).update({
-      data: {
-        role: "student",
-        coachId,
-        status: student.status || "active",
-        updatedAt: db.serverDate(),
-      },
+      data: updateData,
     });
 
     return {
@@ -1680,6 +2803,517 @@ const assignStudentToCoach = async (event) => {
     return {
       success: false,
       message: e && e.message ? e.message : "assign_student_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const formatPermissionManageUser = (user) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  const role = normalizeRole(safeUser.role);
+  const levelCode = Number(safeUser.level);
+  const levelLabelMap = {
+    1: "助理教练",
+    2: "初级教练员",
+    3: "中级教练员",
+    4: "高级教练员",
+  };
+  const roleLabel = role === "admin"
+    ? "管理员"
+    : (role === "coach" ? "教练" : "用户");
+  const adminAccess = hasAdminAccess(safeUser);
+  return {
+    id: String(safeUser._id || safeUser.id || "").trim(),
+    name: String(safeUser.name || safeUser.nickName || "").trim() || "未命名",
+    phone: normalizePhone(safeUser.phone || ""),
+    role,
+    roleLabel,
+    level: Number.isInteger(levelCode) ? levelCode : 0,
+    levelLabel: role === "coach" ? (levelLabelMap[levelCode] || "") : "",
+    adminAccess,
+    adminAccessSource: role === "admin" ? "role" : (adminAccess ? "flag" : "none"),
+    updatedAt: safeUser.updatedAt || safeUser.roleUpdatedAt || safeUser.createdAt || null,
+    createdAt: safeUser.createdAt || null,
+  };
+};
+
+const listCoachAdminAccessUsers = async (event) => {
+  try {
+    const { user: operator } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      expectedRole: "admin",
+    });
+    if (!operator || !operator._id || normalizeRole(operator.role) !== "admin") {
+      return { success: false, message: "permission_denied", users: [] };
+    }
+
+    const operatorId = String(operator._id || "").trim();
+    const managedCoachIds = await queryManagedCoachIdsByAdmin(operator);
+    const list = await queryUsersByIds(mergeUniqueIdList(operatorId, managedCoachIds));
+
+    const users = list
+      .map((item) => formatPermissionManageUser(item))
+      .filter((item) => !!item.id)
+      .sort((a, b) => {
+        if (a.role === "admin" && b.role !== "admin") {
+          return -1;
+        }
+        if (a.role !== "admin" && b.role === "admin") {
+          return 1;
+        }
+        const aTime = normalizeDateLike(a.updatedAt);
+        const bTime = normalizeDateLike(b.updatedAt);
+        const aTs = aTime ? aTime.getTime() : 0;
+        const bTs = bTime ? bTime.getTime() : 0;
+        if (aTs !== bTs) {
+          return bTs - aTs;
+        }
+        return String(a.name || "").localeCompare(String(b.name || ""));
+      });
+
+    return {
+      success: true,
+      users,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "list_coach_admin_access_users_failed",
+      users: [],
+      errMsg: e,
+    };
+  }
+};
+
+const setCoachAdminAccess = async (event) => {
+  try {
+    const { user: operator } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      expectedRole: "admin",
+    });
+    if (!operator || !operator._id || normalizeRole(operator.role) !== "admin") {
+      return { success: false, message: "permission_denied" };
+    }
+    const operatorId = String(operator._id || "").trim();
+
+    const targetUserId = String(event && event.targetUserId ? event.targetUserId : "").trim();
+    if (!targetUserId) {
+      return { success: false, message: "target_user_id_required" };
+    }
+    const nextAdminAccess = !!(event && event.adminAccess);
+
+    const targetRes = await db.collection(USER_COLLECTION).doc(targetUserId).get().catch(() => null);
+    const targetUser = targetRes && targetRes.data ? targetRes.data : null;
+    if (!targetUser || !targetUser._id) {
+      return { success: false, message: "target_user_not_found" };
+    }
+
+    const targetRole = normalizeRole(targetUser.role);
+    if (targetRole !== "coach" && targetRole !== "admin") {
+      return { success: false, message: "target_user_not_coach" };
+    }
+    if (targetRole === "admin") {
+      if (targetUserId !== operatorId) {
+        return { success: false, message: "permission_denied" };
+      }
+      if (!nextAdminAccess) {
+        return { success: false, message: "cannot_disable_builtin_admin" };
+      }
+      return {
+        success: true,
+        user: formatPermissionManageUser(targetUser),
+      };
+    }
+
+    const targetOwnerIds = extractUserAdminOwnerIds(targetUser, null);
+    const targetManaged = targetOwnerIds.includes(operatorId);
+    if (targetOwnerIds.length && !targetManaged) {
+      return { success: false, message: "permission_denied" };
+    }
+    const nextOwnerIds = mergeUniqueIdList(targetOwnerIds, operatorId);
+
+    await db.collection(USER_COLLECTION).doc(targetUserId).update({
+      data: {
+        adminAccess: nextAdminAccess,
+        ...buildAdminOwnerPatch(nextOwnerIds),
+        updatedAt: db.serverDate(),
+      },
+    });
+
+    const latestRes = await db.collection(USER_COLLECTION).doc(targetUserId).get().catch(() => null);
+    const latest = latestRes && latestRes.data ? latestRes.data : {
+      ...targetUser,
+      adminAccess: nextAdminAccess,
+    };
+
+    return {
+      success: true,
+      user: formatPermissionManageUser(latest),
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "set_coach_admin_access_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const normalizeCoachLevelValue = (value) => {
+  const raw = String(value || "").trim();
+  if (!raw) {
+    return 0;
+  }
+  const asNum = Number(raw);
+  if (Number.isInteger(asNum) && asNum >= 1 && asNum <= 4) {
+    return asNum;
+  }
+  const aliasMap = {
+    "助理教练": 1,
+    "初级教练员": 2,
+    "中级教练员": 3,
+    "高级教练员": 4,
+    assistant: 1,
+    junior: 2,
+    intermediate: 3,
+    middle: 3,
+    senior: 4,
+  };
+  return Number(aliasMap[raw] || aliasMap[raw.toLowerCase()] || 0);
+};
+
+const isSeniorCoachUser = (user) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  if (normalizeRole(safeUser.role) !== "coach") {
+    return false;
+  }
+  return normalizeCoachLevelValue(safeUser.level) >= 4;
+};
+
+const buildRoleSetDefaultName = (phone) => {
+  const tail = String(phone || "").slice(-4);
+  return `User${tail || "0000"}`;
+};
+
+const buildDefaultWechatUserName = (openid) => {
+  const tail = String(openid || "").slice(-6);
+  return `WeChatUser${tail || "000000"}`;
+};
+
+const buildUserIntegrityPatch = (user, fallbackOpenid) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  const patch = {};
+  const role = normalizeRole(safeUser.role);
+  const roleRaw = String(safeUser.role || "").trim().toLowerCase();
+
+  if (!roleRaw || roleRaw !== role) {
+    patch.role = role;
+  }
+  if (!String(safeUser.status || "").trim()) {
+    patch.status = "active";
+  }
+
+  const levelCode = normalizeCoachLevelValue(safeUser.level);
+  if (role === "coach") {
+    if (!levelCode) {
+      patch.level = 1;
+    }
+  } else if (typeof safeUser.level === "undefined" || safeUser.level === null || safeUser.level === "") {
+    patch.level = 0;
+  }
+
+  if (typeof safeUser.adminAccess === "undefined") {
+    patch.adminAccess = false;
+  }
+  if (typeof safeUser[ADMIN_OWNER_ID_FIELD] === "undefined" && typeof safeUser.adminOwnerID === "undefined") {
+    patch[ADMIN_OWNER_ID_FIELD] = "";
+  }
+  if (!Array.isArray(safeUser[ADMIN_OWNER_IDS_FIELD]) && !Array.isArray(safeUser.adminOwnerIDs)) {
+    patch[ADMIN_OWNER_IDS_FIELD] = [];
+  }
+  if (typeof safeUser.coachId === "undefined" && typeof safeUser.coachid === "undefined") {
+    patch.coachId = "";
+  }
+  if (!Array.isArray(safeUser.coachIds) && !Array.isArray(safeUser.coachids)) {
+    patch.coachIds = [];
+  }
+
+  const phone = normalizePhone(safeUser.phone || "");
+  const openid = String(safeUser.openid || safeUser._openid || fallbackOpenid || "").trim();
+  const fallbackName = phone
+    ? buildRoleSetDefaultName(phone)
+    : buildDefaultWechatUserName(openid);
+  const safeName = String(safeUser.name || safeUser.nickName || "").trim();
+  const safeNickName = String(safeUser.nickName || "").trim();
+
+  if (!safeName) {
+    patch.name = fallbackName;
+  }
+  if (!safeNickName) {
+    patch.nickName = safeName || patch.name || fallbackName;
+  }
+  if (!String(safeUser.openid || safeUser._openid || "").trim() && openid) {
+    patch.openid = openid;
+  }
+  if (typeof safeUser.avatarUrl === "undefined") {
+    patch.avatarUrl = "";
+  }
+  if (typeof safeUser.joinDate === "undefined") {
+    patch.joinDate = "";
+  }
+  if (typeof safeUser.studentSince === "undefined") {
+    patch.studentSince = "";
+  }
+  if (typeof safeUser.roleUpdatedAt === "undefined") {
+    patch.roleUpdatedAt = "";
+  }
+
+  return patch;
+};
+
+const ensureUserIntegrity = async (user, fallbackOpenid) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  const userId = String(safeUser._id || "").trim();
+  if (!userId) {
+    return safeUser;
+  }
+  const patch = buildUserIntegrityPatch(safeUser, fallbackOpenid);
+  if (!Object.keys(patch).length) {
+    return safeUser;
+  }
+  await db.collection(USER_COLLECTION).doc(userId).update({
+    data: {
+      ...patch,
+      updatedAt: db.serverDate(),
+    },
+  }).catch(() => null);
+  return {
+    ...safeUser,
+    ...patch,
+  };
+};
+
+const backfillMyUserFields = async (event) => {
+  try {
+    const { user, openid } = await resolveCurrentUser(event || {});
+    if (!user || !user._id) {
+      return { success: false, message: "user_not_found" };
+    }
+    const beforePatch = buildUserIntegrityPatch(user, openid);
+    const beforeMissing = Object.keys(beforePatch);
+    const nextUser = await ensureUserIntegrity(user, openid);
+    const afterPatch = buildUserIntegrityPatch(nextUser, openid);
+    return {
+      success: true,
+      userId: String(nextUser._id || "").trim(),
+      beforeMissingFields: beforeMissing,
+      patched: beforeMissing.length > 0,
+      remainingMissingFields: Object.keys(afterPatch),
+      user: formatPermissionManageUser(nextUser),
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "backfill_my_user_fields_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const adminSetUserRoleByPhone = async (event) => {
+  try {
+    const { user: operator } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      expectedRole: "coach_or_admin",
+    });
+    if (!operator || !operator._id) {
+      return { success: false, message: "permission_denied" };
+    }
+    const operatorRole = normalizeRole(operator.role);
+    const operatorIsBuiltinAdmin = operatorRole === "admin";
+    const operatorIsCoach = operatorRole === "coach" || hasCoachRole(operator);
+    const operatorId = String(operator._id || "").trim();
+    const operatorAdminOwnerIds = extractUserAdminOwnerIds(operator, null);
+    if (!operatorIsCoach && !operatorIsBuiltinAdmin) {
+      return { success: false, message: "permission_denied" };
+    }
+
+    const phone = normalizePhone(event && event.phone);
+    const targetRole = normalizeRole(event && event.role);
+    const rawPassword = normalizePassword(event && event.password);
+    const hasPasswordInput = !!rawPassword;
+    const password = hasPasswordInput ? rawPassword : DEFAULT_LOGIN_PASSWORD;
+    if (!isValidPhone(phone)) {
+      return { success: false, message: "invalid_phone" };
+    }
+    if (targetRole !== "student" && targetRole !== "coach") {
+      return { success: false, message: "role_not_supported" };
+    }
+    if (hasPasswordInput && !isValidPassword(password)) {
+      return { success: false, message: "password_too_short" };
+    }
+
+    const operatorIsSeniorCoach = operatorIsCoach && normalizeCoachLevelValue(operator.level) >= 4;
+    if (targetRole === "coach" && !operatorIsBuiltinAdmin && !operatorIsSeniorCoach) {
+      return { success: false, message: "permission_denied" };
+    }
+
+    const coachLevel = targetRole === "coach"
+      ? normalizeCoachLevelValue(event && (event.level || event.coachLevel))
+      : 0;
+    if (targetRole === "coach" && !coachLevel) {
+      return { success: false, message: "coach_level_required" };
+    }
+
+    const queryRes = await db.collection(USER_COLLECTION).where({ phone }).limit(20).get().catch(() => ({ data: [] }));
+    const list = Array.isArray(queryRes && queryRes.data) ? queryRes.data : [];
+    const existedUser = list.find((item) => !!(item && item._id)) || null;
+    const existedRole = normalizeRole(existedUser && existedUser.role);
+    const existedOwnerIds = extractUserAdminOwnerIds(existedUser, null);
+    if (existedUser && existedRole === "admin") {
+      return { success: false, message: "cannot_update_builtin_admin" };
+    }
+    if (
+      operatorIsBuiltinAdmin
+      && existedUser
+      && existedUser._id
+      && existedOwnerIds.length
+      && !existedOwnerIds.includes(operatorId)
+    ) {
+      return { success: false, message: "permission_denied" };
+    }
+    if (operatorIsBuiltinAdmin && existedUser && existedUser._id && (existedRole === "student" || existedRole === "user")) {
+      const existedCoachIds = extractUserCoachIds(existedUser, null);
+      if (existedCoachIds.length) {
+        const managedCoachIds = await filterCoachIdsByAdminScope(operator, existedCoachIds);
+        if (!managedCoachIds.length) {
+          return { success: false, message: "permission_denied" };
+        }
+      }
+    }
+
+    const nowPatch = {
+      role: targetRole,
+      status: (existedUser && existedUser.status) || "active",
+      roleUpdatedAt: db.serverDate(),
+      updatedAt: db.serverDate(),
+    };
+    const existedPasswordHash = String(existedUser && existedUser.passwordHash ? existedUser.passwordHash : "").trim();
+    const shouldResetPassword = hasPasswordInput || !existedPasswordHash;
+    if (shouldResetPassword) {
+      nowPatch.passwordHash = hashPassword(password);
+      nowPatch.passwordUpdatedAt = db.serverDate();
+    }
+
+    const operatorScopedOwnerIds = mergeUniqueIdList(
+      operatorIsBuiltinAdmin ? operatorId : "",
+      operatorAdminOwnerIds
+    );
+    const nextBaseOwnerIds = operatorScopedOwnerIds.length
+      ? operatorScopedOwnerIds
+      : mergeUniqueIdList(existedOwnerIds);
+
+    if (targetRole === "coach") {
+      nowPatch.level = coachLevel;
+      nowPatch.coachId = "";
+      nowPatch.coachIds = [];
+      Object.assign(nowPatch, buildAdminOwnerPatch(nextBaseOwnerIds));
+    } else {
+      const operatorCoachId = operatorId;
+      const existedCoachId = String(existedUser && existedUser.coachId ? existedUser.coachId : "").trim();
+      const existedCoachIds = mergeUniqueIdList(
+        normalizeIdList(existedUser && existedUser.coachIds),
+        existedCoachId
+      );
+      let scopedCoachIds = [];
+      if (operatorIsCoach) {
+        const peerCoachIds = await queryPeerCoachIdsByCoach(operator).catch(() => []);
+        scopedCoachIds = mergeUniqueIdList(operatorCoachId, peerCoachIds);
+      } else if (operatorIsBuiltinAdmin) {
+        const managedCoachIds = await queryManagedCoachIdsByAdmin(operator).catch(() => []);
+        scopedCoachIds = mergeUniqueIdList(managedCoachIds);
+      }
+      const scopedCoachSet = new Set(scopedCoachIds);
+      const retainedExistedCoachIds = existedCoachIds.filter((id) => scopedCoachSet.has(String(id || "").trim()));
+      const nextStudentCoachIds = mergeUniqueIdList(retainedExistedCoachIds, scopedCoachIds);
+      nowPatch.level = "";
+      nowPatch.adminAccess = false;
+      const preferredCoachId = (existedCoachId && nextStudentCoachIds.includes(existedCoachId))
+        ? existedCoachId
+        : "";
+      nowPatch.coachId = preferredCoachId || (nextStudentCoachIds[0] || (operatorIsCoach ? operatorCoachId : ""));
+      nowPatch.coachIds = nextStudentCoachIds;
+      const wasStudentRole = existedRole === "student" || existedRole === "user";
+      const operatorAddingNewCoachBinding = operatorIsCoach
+        && !!operatorCoachId
+        && !existedCoachIds.includes(operatorCoachId);
+      if (!existedUser || !existedUser.studentSince || !wasStudentRole || operatorAddingNewCoachBinding) {
+        nowPatch.studentSince = db.serverDate();
+      }
+      Object.assign(nowPatch, buildAdminOwnerPatch(nextBaseOwnerIds));
+    }
+
+    let userId = "";
+    let created = false;
+    if (existedUser && existedUser._id) {
+      userId = String(existedUser._id || "").trim();
+      await db.collection(USER_COLLECTION).doc(userId).update({ data: nowPatch });
+    } else {
+      const defaultName = buildRoleSetDefaultName(phone);
+      const addRes = await db.collection(USER_COLLECTION).add({
+        data: {
+          name: defaultName,
+          nickName: defaultName,
+          phone,
+          openid: "",
+          avatarUrl: "",
+          adminAccess: false,
+          joinDate: "",
+          studentSince: "",
+          ...nowPatch,
+          createdAt: db.serverDate(),
+        },
+      });
+      userId = String(addRes && addRes._id ? addRes._id : "").trim();
+      created = true;
+    }
+
+    if (!userId) {
+      return { success: false, message: "role_update_failed" };
+    }
+
+    const latestRes = await db.collection(USER_COLLECTION).doc(userId).get().catch(() => null);
+    const latest = latestRes && latestRes.data ? latestRes.data : {
+      ...(existedUser || {}),
+      _id: userId,
+      phone,
+      ...nowPatch,
+    };
+
+    let studentCoachBackfill = { success: true, patchedCount: 0 };
+    if (targetRole === "coach") {
+      const coachOwnerIds = mergeUniqueIdList(
+        extractUserAdminOwnerIds(latest, null),
+        nextBaseOwnerIds,
+        operatorId
+      );
+      studentCoachBackfill = await backfillStudentsCoachIdsByAdminOwners(userId, coachOwnerIds).catch(() => ({
+        success: false,
+        patchedCount: 0,
+      }));
+    }
+
+    return {
+      success: true,
+      created,
+      passwordInitialized: shouldResetPassword,
+      studentCoachBackfill,
+      user: formatPermissionManageUser(latest),
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "admin_set_user_role_by_phone_failed",
       errMsg: e,
     };
   }
@@ -1749,9 +3383,51 @@ const isScheduleTimeConflict = (startA, endA, startB, endB) => {
 const clampScheduleMaxStudents = (value) => {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) {
-    return 0;
+    return 3;
   }
-  return Math.max(1, Math.min(99, Math.floor(num)));
+  return Math.max(1, Math.min(3, Math.floor(num)));
+};
+
+const normalizeScheduleStudentUnlimited = (value) => {
+  if (typeof value === "boolean") {
+    return value;
+  }
+  const raw = String(value || "").trim().toLowerCase();
+  if (!raw) {
+    return true;
+  }
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") {
+    return false;
+  }
+  return true;
+};
+
+const normalizeScheduleBookerRole = (value) => {
+  const role = String(value || "").trim().toLowerCase();
+  if (role === "coach" || role === "admin") {
+    return "coach";
+  }
+  return "student";
+};
+
+const resolveEffectiveScheduleBookerRole = (booking) => {
+  const safe = booking && typeof booking === "object" ? booking : {};
+  if (typeof safe.bookerIsCoach === "boolean") {
+    return safe.bookerIsCoach ? "coach" : "student";
+  }
+  const roleByFlag = String(safe.bookerIsCoach || "").trim().toLowerCase();
+  if (roleByFlag === "1" || roleByFlag === "true" || roleByFlag === "yes" || roleByFlag === "on") {
+    return "coach";
+  }
+  if (roleByFlag === "0" || roleByFlag === "false" || roleByFlag === "no" || roleByFlag === "off") {
+    return "student";
+  }
+  const actorRole = normalizeRole(safe.bookerUserRole || safe.studentRole || safe.role);
+  if (actorRole === "coach" || actorRole === "admin") {
+    return "coach";
+  }
+  const declaredRole = normalizeScheduleBookerRole(safe.bookerRole);
+  return declaredRole === "coach" ? "coach" : "student";
 };
 
 const getTodayDateText = () => {
@@ -1805,6 +3481,42 @@ const sortScheduleListByDateTime = (list, dateKey, startTimeKey) =>
     return startA - startB;
   });
 
+const buildScheduleSlotFingerprint = (slot, includeStatus) => {
+  const safe = slot && typeof slot === "object" ? slot : {};
+  const coachKey = String(safe.coachOwnerId || safe.coachId || "").trim();
+  const date = String(safe.date || "").trim();
+  const startTime = String(safe.startTime || "").trim();
+  const endTime = String(safe.endTime || "").trim();
+  const status = includeStatus ? String(safe.status || "open").trim().toLowerCase() : "";
+  if (!coachKey || !date || !startTime || !endTime) {
+    return "";
+  }
+  return [coachKey, date, startTime, endTime, status].join("|");
+};
+
+const dedupScheduleSlotsByFingerprint = (slots, options) => {
+  const list = Array.isArray(slots) ? slots : [];
+  const safeOptions = options && typeof options === "object" ? options : {};
+  const includeStatus = safeOptions.includeStatus !== false;
+  const map = {};
+
+  list.forEach((item) => {
+    const safe = item && typeof item === "object" ? item : {};
+    const key = buildScheduleSlotFingerprint(safe, includeStatus);
+    if (!key) {
+      return;
+    }
+    const id = String(safe._id || safe.id || "").trim();
+    const ts = getDateTimestamp(safe.updatedAt || safe.createdAt);
+    const prev = map[key];
+    if (!prev || ts > prev.ts || (ts === prev.ts && id > prev.id)) {
+      map[key] = { item: safe, id, ts };
+    }
+  });
+
+  return Object.keys(map).map((key) => map[key].item);
+};
+
 const buildGenericIdentityFilter = (userIdField, openIdField, userId, openid) => {
   const _ = db.command;
   const conditionList = [];
@@ -1825,11 +3537,40 @@ const buildGenericIdentityFilter = (userIdField, openIdField, userId, openid) =>
   return _.or(conditionList);
 };
 
+const buildScheduleBookerIdentityFilter = (studentId, studentOpenId) => {
+  const safeStudentId = String(studentId || "").trim();
+  const safeStudentOpenId = String(studentOpenId || "").trim();
+  if (safeStudentId) {
+    // Prefer stable user id to avoid cross-account collisions under same openid.
+    return { studentId: safeStudentId };
+  }
+  if (safeStudentOpenId) {
+    return { studentOpenId: safeStudentOpenId };
+  }
+  return null;
+};
+
+const isSameScheduleBooker = (bookingStudentId, bookingStudentOpenId, currentUserId, currentOpenId) => {
+  const sourceId = String(bookingStudentId || "").trim();
+  const targetId = String(currentUserId || "").trim();
+  if (sourceId && targetId) {
+    return sourceId === targetId;
+  }
+  const sourceOpenId = String(bookingStudentOpenId || "").trim();
+  const targetOpenId = String(currentOpenId || "").trim();
+  if (sourceOpenId && targetOpenId) {
+    return sourceOpenId === targetOpenId;
+  }
+  return false;
+};
+
 const mapScheduleSlot = (slot, bookedCount, isBookedByMe) => {
   const safe = slot && typeof slot === "object" ? slot : {};
   const maxStudents = clampScheduleMaxStudents(safe.maxStudents);
+  const studentUnlimited = normalizeScheduleStudentUnlimited(safe.studentUnlimited);
   const booked = Math.max(0, resolveNumber(bookedCount));
   const hasLimit = maxStudents > 0;
+  const isFull = hasLimit && booked >= maxStudents;
   const rawStatus = String(safe.status || "open").trim() || "open";
   const normalizedStatus = rawStatus.toLowerCase();
   const expired = isScheduleSlotExpired(safe.date, safe.endTime);
@@ -1838,7 +3579,7 @@ const mapScheduleSlot = (slot, bookedCount, isBookedByMe) => {
     id: safe._id || "",
     coachId: String(safe.coachId || "").trim(),
     coachOwnerId: String(safe.coachOwnerId || "").trim(),
-    coachName: String(safe.coachName || "").trim() || "教练",
+    coachName: String(safe.coachName || "").trim() || "\u6559\u7ec3",
     title: String(safe.title || "").trim() || SCHEDULE_DEFAULT_TITLE,
     date: String(safe.date || "").trim(),
     startTime: String(safe.startTime || "").trim(),
@@ -1846,14 +3587,76 @@ const mapScheduleSlot = (slot, bookedCount, isBookedByMe) => {
     notes: String(safe.notes || "").trim(),
     status: effectiveStatus,
     maxStudents,
+    studentUnlimited,
     bookedCount: booked,
     remainingCount: hasLimit ? Math.max(0, maxStudents - booked) : 0,
+    isFull,
     isBookedByMe: !!isBookedByMe,
-    canBook: effectiveStatus === "open" && !isBookedByMe,
+    canBook: effectiveStatus === "open" && !isBookedByMe && !isFull,
     expired,
     createdAt: safe.createdAt || null,
     updatedAt: safe.updatedAt || null,
   };
+};
+
+const dedupeStudentVisibleSlotsByTimeslot = (slots, preferredCoachIds) => {
+  const list = Array.isArray(slots) ? slots : [];
+  if (!list.length) {
+    return [];
+  }
+  const preferredSet = new Set(mergeUniqueIdList(preferredCoachIds));
+  const resolveCoachKey = (item) => mergeUniqueIdList(
+    String(item && item.coachId ? item.coachId : "").trim(),
+    String(item && item.coachOwnerId ? item.coachOwnerId : "").trim()
+  );
+  const isPreferredCoachSlot = (item) => {
+    const keys = resolveCoachKey(item);
+    return keys.some((key) => preferredSet.has(String(key || "").trim()));
+  };
+  const pickBetter = (left, right) => {
+    const a = left && typeof left === "object" ? left : {};
+    const b = right && typeof right === "object" ? right : {};
+    if (!!a.isBookedByMe !== !!b.isBookedByMe) {
+      return a.isBookedByMe ? a : b;
+    }
+    const aPreferred = isPreferredCoachSlot(a);
+    const bPreferred = isPreferredCoachSlot(b);
+    if (aPreferred !== bPreferred) {
+      return aPreferred ? a : b;
+    }
+    const aTs = getDateTimestamp(a.updatedAt || a.createdAt);
+    const bTs = getDateTimestamp(b.updatedAt || b.createdAt);
+    if (aTs !== bTs) {
+      return aTs > bTs ? a : b;
+    }
+    const aId = String(a.id || "").trim();
+    const bId = String(b.id || "").trim();
+    return aId.localeCompare(bId) <= 0 ? a : b;
+  };
+
+  const dedupMap = {};
+  list.forEach((item) => {
+    const safe = item && typeof item === "object" ? item : {};
+    const key = [
+      String(safe.date || "").trim(),
+      String(safe.startTime || "").trim(),
+      String(safe.endTime || "").trim(),
+    ].join("|");
+    if (!key || key === "||") {
+      return;
+    }
+    if (!dedupMap[key]) {
+      dedupMap[key] = safe;
+      return;
+    }
+    dedupMap[key] = pickBetter(dedupMap[key], safe);
+  });
+
+  return sortScheduleListByDateTime(
+    Object.keys(dedupMap).map((key) => dedupMap[key]),
+    "date",
+    "startTime"
+  );
 };
 
 const mapScheduleBooking = (booking) => {
@@ -1863,9 +3666,10 @@ const mapScheduleBooking = (booking) => {
     slotId: String(safe.slotId || "").trim(),
     coachId: String(safe.coachId || "").trim(),
     coachOwnerId: String(safe.coachOwnerId || "").trim(),
-    coachName: String(safe.coachName || "").trim() || "教练",
+    coachName: String(safe.coachName || "").trim() || "\u6559\u7ec3",
     studentId: String(safe.studentId || "").trim(),
-    studentName: String(safe.studentName || "").trim() || "学员",
+    studentName: String(safe.studentName || "").trim() || "\u5b66\u5458",
+    bookerRole: resolveEffectiveScheduleBookerRole(safe),
     title: String(safe.title || "").trim() || SCHEDULE_DEFAULT_TITLE,
     date: String(safe.date || "").trim(),
     startTime: String(safe.startTime || "").trim(),
@@ -1967,6 +3771,21 @@ const queryScheduleSlots = async (where, orderAsc) => {
   return orderAsc ? sorted : sorted.reverse();
 };
 
+const queryRecentScheduleSlots = async (where, orderAsc, limitInput) => {
+  const safeWhere = where && typeof where === "object" ? where : {};
+  const limit = Math.max(1, Math.min(Number(limitInput || 8), 30));
+  const direction = orderAsc ? "asc" : "desc";
+  let query = db.collection(SCHEDULE_SLOT_COLLECTION)
+    .where(safeWhere)
+    .orderBy("date", direction)
+    .orderBy("startTime", direction)
+    .limit(limit);
+  const res = await query.get().catch(() => null);
+  const list = res && Array.isArray(res.data) ? res.data : [];
+  const sorted = sortScheduleListByDateTime(list, "date", "startTime");
+  return orderAsc ? sorted : sorted.reverse();
+};
+
 const queryScheduleBookings = async (where, orderAsc) => {
   const list = await queryScheduleCollectionByPages(
     SCHEDULE_BOOKING_COLLECTION,
@@ -1976,6 +3795,408 @@ const queryScheduleBookings = async (where, orderAsc) => {
   );
   const sorted = sortScheduleListByDateTime(list, "date", "startTime");
   return orderAsc ? sorted : sorted.reverse();
+};
+
+const splitIdList = (value, chunkSize) => {
+  const safeSize = Number.isFinite(Number(chunkSize)) ? Math.max(1, Math.floor(Number(chunkSize))) : 20;
+  const list = mergeUniqueIdList(value);
+  const chunks = [];
+  for (let i = 0; i < list.length; i += safeSize) {
+    chunks.push(list.slice(i, i + safeSize));
+  }
+  return chunks;
+};
+
+const queryActiveScheduleBookingsByCoachIds = async (coachIds) => {
+  const idChunks = splitIdList(coachIds, 20);
+  if (!idChunks.length) {
+    return [];
+  }
+  const _ = db.command;
+  const taskList = idChunks.map((chunk) => {
+    const coachWhere = chunk.length === 1
+      ? _.or([{ coachId: chunk[0] }, { coachOwnerId: chunk[0] }])
+      : _.or([{ coachId: _.in(chunk) }, { coachOwnerId: _.in(chunk) }]);
+    const where = _.and([coachWhere, { status: "active" }]);
+    return queryScheduleBookings(where, false).catch(() => []);
+  });
+  const resultList = await Promise.all(taskList);
+  const dedupMap = {};
+  const merged = [];
+  resultList.forEach((group) => {
+    (Array.isArray(group) ? group : []).forEach((item) => {
+      const key = String(item && item._id ? item._id : "").trim();
+      if (key && dedupMap[key]) {
+        return;
+      }
+      if (key) {
+        dedupMap[key] = true;
+      }
+      merged.push(item);
+    });
+  });
+  return merged;
+};
+
+const countCompletedLessonsByStudentIds = async (studentIds, coachIds) => {
+  const idList = mergeUniqueIdList(studentIds);
+  if (!idList.length) {
+    return {};
+  }
+  const studentIdSet = new Set(idList);
+  const bookingList = await queryActiveScheduleBookingsByCoachIds(coachIds);
+  const nowDate = new Date();
+  const countMap = {};
+  bookingList.forEach((item) => {
+    const studentId = String(item && item.studentId ? item.studentId : "").trim();
+    if (!studentId || !studentIdSet.has(studentId)) {
+      return;
+    }
+    const date = String(item && item.date ? item.date : "").trim();
+    const endTime = String(
+      (item && (item.endTime || item.startTime)) ? (item.endTime || item.startTime) : ""
+    ).trim();
+    if (!isScheduleSlotExpired(date, endTime, nowDate)) {
+      return;
+    }
+    countMap[studentId] = Number(countMap[studentId] || 0) + 1;
+  });
+  return countMap;
+};
+
+const resolveFlowerEligibilityByStudent = (studentDoc, completedLessonCount) => {
+  const safeStudent = studentDoc && typeof studentDoc === "object" ? studentDoc : {};
+  const safeCompletedLessonCount = Math.max(0, Number(completedLessonCount || 0));
+  const lessonPackage = mapStudentLessonPackage(safeStudent);
+  const hasLessonPackage = !!lessonPackage.enabled && lessonPackage.totalLessons > 0;
+  if (!hasLessonPackage) {
+    return {
+      canReceiveFlower: false,
+      reason: "lesson_package_not_configured",
+    };
+  }
+  if (safeCompletedLessonCount <= 0) {
+    return {
+      canReceiveFlower: false,
+      reason: "no_completed_lesson",
+    };
+  }
+  return {
+    canReceiveFlower: true,
+    reason: "ok",
+  };
+};
+
+const queryBookedStudentsByCoachIds = async (coachIds) => {
+  const ids = mergeUniqueIdList(coachIds);
+  if (!ids.length) {
+    return [];
+  }
+  const _ = db.command;
+  const coachFilter = ids.length === 1
+    ? _.or([{ coachId: ids[0] }, { coachOwnerId: ids[0] }])
+    : _.or([{ coachId: _.in(ids) }, { coachOwnerId: _.in(ids) }]);
+  const res = await db.collection(SCHEDULE_BOOKING_COLLECTION)
+    .where(coachFilter)
+    .limit(1000)
+    .get()
+    .catch(() => ({ data: [] }));
+  const bookingList = Array.isArray(res && res.data) ? res.data : [];
+  if (!bookingList.length) {
+    return [];
+  }
+  const identityKeys = mergeUniqueIdList(
+    bookingList.map((item) => String(item && item.studentId ? item.studentId : "").trim()),
+    bookingList.map((item) => String(item && item.studentOpenId ? item.studentOpenId : "").trim()),
+    bookingList.map((item) => normalizePhone(item && item.studentPhone ? item.studentPhone : ""))
+  );
+  if (!identityKeys.length) {
+    return [];
+  }
+  const users = await queryUsersByIdentityKeys(identityKeys).catch(() => []);
+  return users.filter((item) => {
+    const role = normalizeRole(item && item.role);
+    return role !== "coach" && role !== "admin";
+  });
+};
+
+const expandStudentNotificationReceivers = async (students) => {
+  const baseList = Array.isArray(students) ? students : [];
+  const seedKeys = mergeUniqueIdList(
+    baseList.map((item) => String(item && (item._id || item.id) ? (item._id || item.id) : "").trim()),
+    baseList.map((item) => String(item && (item.openid || item._openid) ? (item.openid || item._openid) : "").trim()),
+    baseList.map((item) => normalizePhone(item && item.phone ? item.phone : "")),
+    baseList.reduce((acc, item) => acc.concat(extractUserCoachIds(item, null)), []),
+    baseList.reduce((acc, item) => acc.concat(extractUserAdminOwnerIds(item, null)), [])
+  );
+  const identityExpanded = seedKeys.length
+    ? await queryUsersByIdentityKeys(seedKeys).catch(() => [])
+    : [];
+  const merged = [].concat(baseList, identityExpanded || []);
+  const map = {};
+  merged.forEach((item) => {
+    const role = normalizeRole(item && item.role);
+    if (role === "coach" || role === "admin") {
+      return;
+    }
+    const receiverUserId = String(item && (item._id || item.id) ? (item._id || item.id) : "").trim();
+    const receiverOpenId = String(item && (item.openid || item._openid) ? (item.openid || item._openid) : "").trim();
+    if (!receiverUserId && !receiverOpenId) {
+      return;
+    }
+    const key = receiverUserId ? `id:${receiverUserId}` : `openid:${receiverOpenId}`;
+    if (map[key]) {
+      return;
+    }
+    map[key] = {
+      receiverUserId,
+      receiverOpenId,
+    };
+  });
+  return Object.keys(map).map((key) => map[key]);
+};
+
+const resolveStudentReceiversForSchedulePublish = async (payload) => {
+  const safe = payload && typeof payload === "object" ? payload : {};
+  const publisher = safe.publisher && typeof safe.publisher === "object" ? safe.publisher : {};
+  const coachId = String(safe.coachId || "").trim();
+  const publisherRole = normalizeRole(publisher.role);
+  const hasIdIntersection = (left, right) => {
+    const leftSet = new Set(mergeUniqueIdList(left));
+    if (!leftSet.size) {
+      return false;
+    }
+    return mergeUniqueIdList(right).some((id) => leftSet.has(String(id || "").trim()));
+  };
+  let ownerIds = mergeUniqueIdList(
+    extractUserAdminOwnerIds(publisher, null),
+    extractUserAdminOwnerIds(safe, null)
+  );
+  if (!ownerIds.length && coachId) {
+    const coachRes = await db.collection(USER_COLLECTION).doc(coachId).get().catch(() => null);
+    const coachUser = coachRes && coachRes.data ? coachRes.data : null;
+    ownerIds = mergeUniqueIdList(ownerIds, extractUserAdminOwnerIds(coachUser, null));
+    if (normalizeRole(coachUser && coachUser.role) === "admin") {
+      ownerIds = mergeUniqueIdList(ownerIds, String(coachUser && coachUser._id ? coachUser._id : "").trim());
+    }
+  }
+  if (publisherRole === "admin") {
+    ownerIds = mergeUniqueIdList(ownerIds, String(publisher._id || "").trim());
+  }
+
+  let students = [];
+  let peerCoachIds = [];
+  if (ownerIds.length) {
+    const peerCoaches = await queryCoachUsersByAdminOwnerIds(ownerIds).catch(() => []);
+    peerCoachIds = peerCoaches
+      .map((item) => String(item && item._id ? item._id : "").trim())
+      .filter(Boolean);
+    const [ownerStudents, coachStudents] = await Promise.all([
+      queryStudentsByAdminOwnerIds(ownerIds).catch(() => []),
+      peerCoachIds.length ? queryStudentsByCoachIds(peerCoachIds).catch(() => []) : Promise.resolve([]),
+    ]);
+    students = [].concat(ownerStudents || [], coachStudents || []);
+  }
+  if (coachId) {
+    const directStudents = await queryStudentsByCoachIds([coachId]).catch(() => []);
+    students = [].concat(students || [], directStudents || []);
+  }
+  const coachScopeIds = mergeUniqueIdList(coachId, peerCoachIds);
+  const ownerScopeIds = mergeUniqueIdList(ownerIds);
+
+  // Schema-safe fallback: when direct where queries miss due historical field drift,
+  // scan current users and match by normalized coach/admin-owner bindings.
+  const fallbackStudentUsers = await db.collection(USER_COLLECTION)
+    .limit(2000)
+    .get()
+    .then((res) => (Array.isArray(res && res.data) ? res.data : []))
+    .catch(() => []);
+  const repairedStudents = fallbackStudentUsers.filter((item) => {
+    const role = normalizeRole(item && item.role);
+    if (role === "coach" || role === "admin") {
+      return false;
+    }
+    const itemCoachIds = extractUserCoachIds(item, null);
+    const itemOwnerIds = extractUserAdminOwnerIds(item, null);
+    return hasIdIntersection(itemCoachIds, coachScopeIds)
+      || hasIdIntersection(itemOwnerIds, ownerScopeIds);
+  });
+  students = [].concat(students || [], repairedStudents || []);
+  if (coachScopeIds.length) {
+    const bookedStudents = await queryBookedStudentsByCoachIds(coachScopeIds).catch(() => []);
+    students = [].concat(students || [], bookedStudents || []);
+  }
+
+  const map = {};
+  (Array.isArray(students) ? students : []).forEach((item) => {
+    const key = String(item && (item._id || item.id || item.openid || item._openid) ? (item._id || item.id || item.openid || item._openid) : "").trim();
+    if (!key || map[key]) {
+      return;
+    }
+    const role = normalizeRole(item && item.role);
+    if (role === "coach" || role === "admin") {
+      return;
+    }
+    map[key] = item;
+  });
+  return Object.keys(map).map((key) => map[key]);
+};
+
+const notifyStudentsForSchedulePublish = async (payload) => {
+  const safe = payload && typeof payload === "object" ? payload : {};
+  const publisher = safe.publisher && typeof safe.publisher === "object" ? safe.publisher : {};
+  const coachId = String(safe.coachId || "").trim();
+  const coachOpenId = String(safe.coachOpenId || "").trim();
+  const coachName = String(safe.coachName || "").trim() || "\u6559\u7ec3";
+  const slots = Array.isArray(safe.slots) ? safe.slots : [];
+  if (!coachId || !slots.length) {
+    return;
+  }
+
+  const students = await resolveStudentReceiversForSchedulePublish(safe);
+  if (!Array.isArray(students) || !students.length) {
+    return;
+  }
+  const receivers = await expandStudentNotificationReceivers(students);
+  if (!Array.isArray(receivers) || !receivers.length) {
+    return;
+  }
+
+  const sortedSlots = slots
+    .map((item) => ({
+      id: String(item && item.id ? item.id : "").trim(),
+      date: String(item && item.date ? item.date : "").trim(),
+      startTime: String(item && item.startTime ? item.startTime : "").trim(),
+      endTime: String(item && item.endTime ? item.endTime : "").trim(),
+    }))
+    .filter((item) => item.date)
+    .sort((a, b) => {
+      if (a.date !== b.date) {
+        return a.date.localeCompare(b.date);
+      }
+      return String(a.startTime || "").localeCompare(String(b.startTime || ""));
+    });
+  if (!sortedSlots.length) {
+    return;
+  }
+
+  const firstSlot = sortedSlots[0];
+  const lastSlot = sortedSlots[sortedSlots.length - 1];
+  const isBatch = sortedSlots.length > 1;
+  const title = isBatch ? "\u65b0\u8bfe\u7a0b\u6279\u91cf\u53d1\u5e03" : "\u65b0\u8bfe\u7a0b\u53d1\u5e03";
+  const content = isBatch
+    ? `${coachName} \u65b0\u53d1\u5e03\u4e86 ${sortedSlots.length} \u8282\u8bfe\uff08${firstSlot.date} \u81f3 ${lastSlot.date}\uff09\uff0c\u5feb\u53bb\u9884\u7ea6`
+    : `${coachName} \u53d1\u5e03\u4e86 ${firstSlot.date} ${firstSlot.startTime}-${firstSlot.endTime} \u8bfe\u7a0b\uff0c\u5feb\u53bb\u9884\u7ea6`;
+
+  await Promise.all(receivers.map((receiver) => createNotification({
+    receiverUserId: String(receiver && receiver.receiverUserId ? receiver.receiverUserId : "").trim(),
+    receiverOpenId: String(receiver && receiver.receiverOpenId ? receiver.receiverOpenId : "").trim(),
+    senderUserId: String(publisher._id || coachId).trim(),
+    senderOpenId: String(publisher.openid || publisher._openid || coachOpenId).trim(),
+    senderName: coachName,
+    type: "schedule_slot_published",
+    title,
+    content,
+    relatedId: isBatch ? "" : firstSlot.id,
+    relatedType: isBatch ? "schedule_slot_batch" : "schedule_slot",
+    relatedPath: "/pages/student/schedule/list/list",
+    extra: {
+      coachId,
+      coachOwnerId: coachId,
+      coachName,
+      slotCount: sortedSlots.length,
+      firstSlotDate: firstSlot.date,
+      lastSlotDate: lastSlot.date,
+    },
+  }).catch(() => null)));
+};
+
+const resolveCoachReceiversForSchedulePublish = async (payload) => {
+  const safe = payload && typeof payload === "object" ? payload : {};
+  const publisher = safe.publisher && typeof safe.publisher === "object" ? safe.publisher : {};
+  const publisherRole = normalizeRole(publisher.role);
+  const targetCoachId = String(safe.targetCoachId || "").trim();
+  let receiverCoachIds = [];
+
+  if (publisherRole === "admin") {
+    receiverCoachIds = await queryManagedCoachIdsByAdmin(publisher);
+  } else if (publisherRole === "coach") {
+    const ownerIds = extractUserAdminOwnerIds(publisher, null);
+    if (ownerIds.length) {
+      const peerCoaches = await queryCoachUsersByAdminOwnerIds(ownerIds);
+      receiverCoachIds = peerCoaches
+        .map((item) => String(item && item._id ? item._id : "").trim())
+        .filter(Boolean);
+    }
+  }
+
+  receiverCoachIds = mergeUniqueIdList(receiverCoachIds, targetCoachId);
+  if (!receiverCoachIds.length) {
+    return [];
+  }
+
+  const users = await queryUsersByIds(receiverCoachIds);
+  return users.filter((item) => normalizeRole(item && item.role) === "coach");
+};
+
+const notifyCoachesForSchedulePublish = async (payload) => {
+  const safe = payload && typeof payload === "object" ? payload : {};
+  const slots = Array.isArray(safe.slots) ? safe.slots : [];
+  if (!slots.length) {
+    return;
+  }
+  const receiverCoaches = await resolveCoachReceiversForSchedulePublish({
+    publisher: safe.publisher,
+    targetCoachId: safe.coachId,
+  });
+  if (!receiverCoaches.length) {
+    return;
+  }
+
+  const publisher = safe.publisher && typeof safe.publisher === "object" ? safe.publisher : {};
+  const publisherName = String(publisher.name || publisher.nickName || "").trim() || "\u6559\u7ec3";
+  const senderUserId = String(publisher._id || "").trim();
+  const senderOpenId = String(publisher.openid || publisher._openid || "").trim();
+  const targetCoachName = String(safe.coachName || "").trim() || "\u6559\u7ec3";
+  const sortedSlots = slots
+    .map((item) => ({
+      id: String(item && item.id ? item.id : "").trim(),
+      date: String(item && item.date ? item.date : "").trim(),
+      startTime: String(item && item.startTime ? item.startTime : "").trim(),
+      endTime: String(item && item.endTime ? item.endTime : "").trim(),
+    }))
+    .filter((item) => item.date)
+    .sort((a, b) => {
+      if (a.date !== b.date) {
+        return a.date.localeCompare(b.date);
+      }
+      return String(a.startTime || "").localeCompare(String(b.startTime || ""));
+    });
+  if (!sortedSlots.length) {
+    return;
+  }
+
+  const firstSlot = sortedSlots[0];
+  const lastSlot = sortedSlots[sortedSlots.length - 1];
+  const isBatch = sortedSlots.length > 1;
+  const title = isBatch ? "\u6559\u7ec3\u7ec4\u8bfe\u7a0b\u66f4\u65b0" : "\u6559\u7ec3\u7ec4\u65b0\u8bfe\u7a0b";
+  const content = isBatch
+    ? `${publisherName} \u53d1\u5e03\u4e86 ${targetCoachName} \u7684 ${sortedSlots.length} \u8282\u8bfe\uff08${firstSlot.date} \u81f3 ${lastSlot.date}\uff09`
+    : `${publisherName} \u53d1\u5e03\u4e86 ${targetCoachName} \u7684\u8bfe\u7a0b\uff1a${firstSlot.date} ${firstSlot.startTime}-${firstSlot.endTime}`;
+
+  await Promise.all(receiverCoaches.map((coach) => createNotification({
+    receiverUserId: String(coach && coach._id ? coach._id : "").trim(),
+    receiverOpenId: String(coach && (coach.openid || coach._openid) ? (coach.openid || coach._openid) : "").trim(),
+    senderUserId,
+    senderOpenId,
+    senderName: publisherName,
+    type: "schedule_slot_published",
+    title,
+    content,
+    relatedId: isBatch ? "" : firstSlot.id,
+    relatedType: isBatch ? "schedule_slot_batch" : "schedule_slot",
+    relatedPath: "/pages/student/schedule/list/list?view=coach",
+  }).catch(() => null)));
 };
 
 const createScheduleSlot = async (event) => {
@@ -1990,17 +4211,22 @@ const createScheduleSlot = async (event) => {
       return { success: false, message: "permission_denied" };
     }
 
-    const coachOwnerId = String(user._id || "").trim();
-    const coachId = String(event && event.coachId ? event.coachId : coachOwnerId).trim() || coachOwnerId;
-    const coachOpenId = String(openid || user.openid || "").trim();
-    const coachName = String(user.name || user.nickName || "").trim() || "教练";
+    const targetCoach = await resolveScheduleCoachTarget(event, user, openid);
+    if (targetCoach && targetCoach.errorMessage) {
+      return { success: false, message: targetCoach.errorMessage };
+    }
+    const coachOwnerId = String(targetCoach.coachOwnerId || "").trim();
+    const coachId = String(targetCoach.coachId || "").trim();
+    const coachOpenId = String(targetCoach.coachOpenId || "").trim();
+    const coachName = String(targetCoach.coachName || "").trim() || "\u6559\u7ec3";
 
     const date = normalizeDateText(event && event.date);
     const startTime = normalizeTimeText(event && event.startTime);
     const endTime = normalizeTimeText(event && event.endTime);
     const title = String(event && event.title ? event.title : "").trim().slice(0, 40) || SCHEDULE_DEFAULT_TITLE;
     const notes = String(event && event.notes ? event.notes : "").trim().slice(0, 300);
-    const maxStudents = clampScheduleMaxStudents(event && event.maxStudents);
+    const maxStudents = SCHEDULE_COACH_MAX_STUDENTS;
+    const studentUnlimited = SCHEDULE_STUDENT_UNLIMITED;
 
     if (!date) {
       return { success: false, message: "date_required" };
@@ -2013,11 +4239,15 @@ const createScheduleSlot = async (event) => {
     }
 
     const _ = db.command;
-    const existingSlots = await db.collection(SCHEDULE_SLOT_COLLECTION).where({
-      coachId,
-      date,
-      status: _.in(["open", "closed"]),
-    }).limit(200).get().catch(() => ({ data: [] }));
+    const scopedCoachIds = mergeUniqueIdList(coachId, coachOwnerId);
+    const coachFilter = scopedCoachIds.length === 1
+      ? _.or([{ coachId: scopedCoachIds[0] }, { coachOwnerId: scopedCoachIds[0] }])
+      : _.or([{ coachId: _.in(scopedCoachIds) }, { coachOwnerId: _.in(scopedCoachIds) }]);
+    const existingSlots = await db.collection(SCHEDULE_SLOT_COLLECTION).where(_.and([
+      coachFilter,
+      { date },
+      { status: _.in(["open", "closed"]) },
+    ])).limit(200).get().catch(() => ({ data: [] }));
     const slotList = existingSlots && existingSlots.data ? existingSlots.data : [];
     const hasConflict = slotList.some((item) =>
       isScheduleTimeConflict(startTime, endTime, item.startTime, item.endTime)
@@ -2038,6 +4268,7 @@ const createScheduleSlot = async (event) => {
         title,
         notes,
         maxStudents,
+        studentUnlimited,
         bookedCount: 0,
         status: "open",
         createdAt: db.serverDate(),
@@ -2046,6 +4277,19 @@ const createScheduleSlot = async (event) => {
     });
 
     const slotId = addRes && addRes._id ? addRes._id : "";
+    if (slotId) {
+      const publishPayload = {
+        publisher: user,
+        coachId,
+        coachOpenId,
+        coachName,
+        slots: [{ id: slotId, date, startTime, endTime }],
+      };
+      await Promise.all([
+        notifyStudentsForSchedulePublish(publishPayload).catch(() => null),
+        notifyCoachesForSchedulePublish(publishPayload).catch(() => null),
+      ]);
+    }
     return {
       success: !!slotId,
       slotId,
@@ -2059,6 +4303,7 @@ const createScheduleSlot = async (event) => {
         title,
         notes,
         maxStudents,
+        studentUnlimited,
         bookedCount: 0,
         status: "open",
       },
@@ -2089,14 +4334,19 @@ const createWeeklyScheduleSlots = async (event) => {
       return { success: false, message: "template_required" };
     }
 
-    const coachOwnerId = String(user._id || "").trim();
-    const coachId = String(event && event.coachId ? event.coachId : coachOwnerId).trim() || coachOwnerId;
-    const coachOpenId = String(openid || user.openid || "").trim();
-    const coachName = String(user.name || user.nickName || "").trim() || "教练";
+    const targetCoach = await resolveScheduleCoachTarget(event, user, openid);
+    if (targetCoach && targetCoach.errorMessage) {
+      return { success: false, message: targetCoach.errorMessage };
+    }
+    const coachOwnerId = String(targetCoach.coachOwnerId || "").trim();
+    const coachId = String(targetCoach.coachId || "").trim();
+    const coachOpenId = String(targetCoach.coachOpenId || "").trim();
+    const coachName = String(targetCoach.coachName || "").trim() || "\u6559\u7ec3";
 
     const weekOffsetNum = Number(event && event.weekOffset);
     const weekOffset = Number.isFinite(weekOffsetNum) ? Math.max(0, Math.min(8, Math.floor(weekOffsetNum))) : 0;
-    const globalMaxStudents = clampScheduleMaxStudents(event && event.maxStudents);
+    const globalMaxStudents = SCHEDULE_COACH_MAX_STUDENTS;
+    const globalStudentUnlimited = SCHEDULE_STUDENT_UNLIMITED;
     const globalTitle = String(event && event.title ? event.title : "").trim().slice(0, 40);
     const globalNotes = String(event && event.notes ? event.notes : "").trim().slice(0, 300);
 
@@ -2108,9 +4358,8 @@ const createWeeklyScheduleSlots = async (event) => {
         const endTime = normalizeTimeText(safe.endTime);
         const title = String(safe.title || globalTitle || "").trim().slice(0, 40) || SCHEDULE_DEFAULT_TITLE;
         const notes = String(safe.notes || globalNotes || "").trim().slice(0, 300);
-        const maxStudents = clampScheduleMaxStudents(
-          typeof safe.maxStudents === "undefined" ? globalMaxStudents : safe.maxStudents
-        );
+        const maxStudents = globalMaxStudents;
+        const studentUnlimited = globalStudentUnlimited;
         if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) {
           return null;
         }
@@ -2127,6 +4376,7 @@ const createWeeklyScheduleSlots = async (event) => {
           title,
           notes,
           maxStudents,
+          studentUnlimited,
         };
       })
       .filter(Boolean);
@@ -2176,11 +4426,15 @@ const createWeeklyScheduleSlots = async (event) => {
     }
 
     const _ = db.command;
-    const existingRes = await db.collection(SCHEDULE_SLOT_COLLECTION).where({
-      coachId,
-      status: _.in(["open", "closed"]),
-      date: _.gte(weekStartText),
-    }).limit(500).get().catch(() => ({ data: [] }));
+    const scopedCoachIds = mergeUniqueIdList(coachId, coachOwnerId);
+    const coachFilter = scopedCoachIds.length === 1
+      ? _.or([{ coachId: scopedCoachIds[0] }, { coachOwnerId: scopedCoachIds[0] }])
+      : _.or([{ coachId: _.in(scopedCoachIds) }, { coachOwnerId: _.in(scopedCoachIds) }]);
+    const existingRes = await db.collection(SCHEDULE_SLOT_COLLECTION).where(_.and([
+      coachFilter,
+      { status: _.in(["open", "closed"]) },
+      { date: _.gte(weekStartText) },
+    ])).limit(500).get().catch(() => ({ data: [] }));
     const existingList = (existingRes && existingRes.data ? existingRes.data : [])
       .filter((item) => String(item && item.date ? item.date : "") <= weekEndText);
 
@@ -2225,6 +4479,7 @@ const createWeeklyScheduleSlots = async (event) => {
           title: slot.title,
           notes: slot.notes,
           maxStudents: slot.maxStudents,
+          studentUnlimited: slot.studentUnlimited,
           bookedCount: 0,
           status: "open",
           createdAt: db.serverDate(),
@@ -2243,6 +4498,20 @@ const createWeeklyScheduleSlots = async (event) => {
         endTime: slot.endTime,
       });
       slotsByDate[slot.date] = sameDaySlots;
+    }
+
+    if (created.length) {
+      const publishPayload = {
+        publisher: user,
+        coachId,
+        coachOpenId,
+        coachName,
+        slots: created,
+      };
+      await Promise.all([
+        notifyStudentsForSchedulePublish(publishPayload).catch(() => null),
+        notifyCoachesForSchedulePublish(publishPayload).catch(() => null),
+      ]);
     }
 
     return {
@@ -2265,7 +4534,7 @@ const createWeeklyScheduleSlots = async (event) => {
 
 const listCoachScheduleSlots = async (event) => {
   try {
-    const { user } = await resolveCurrentUser(event);
+    const { user, openid } = await resolveCurrentUser(event);
     if (!user || !user._id) {
       return { success: false, message: "user_not_found", slots: [] };
     }
@@ -2276,22 +4545,103 @@ const listCoachScheduleSlots = async (event) => {
 
     const coachOwnerId = String(user._id || "").trim();
     const coachOpenId = String(user.openid || "").trim();
-    const coachId = String(event && event.coachId ? event.coachId : coachOwnerId).trim() || coachOwnerId;
-
+    const requestedCoachId = String(event && event.coachId ? event.coachId : "").trim();
     const _ = db.command;
-    const whereList = [{ coachId }, { coachOwnerId }];
-    if (coachOpenId) {
-      whereList.push({ coachOpenId });
+    let where = null;
+    if (role === "admin") {
+      let scopedCoachIds = [];
+      if (requestedCoachId) {
+        scopedCoachIds = mergeUniqueIdList(
+          await filterCoachIdsByAdminScope(user, [requestedCoachId]),
+          requestedCoachId === coachOwnerId ? coachOwnerId : ""
+        );
+        if (!scopedCoachIds.length) {
+          return { success: false, message: "permission_denied", slots: [] };
+        }
+      } else {
+        scopedCoachIds = mergeUniqueIdList(
+          await queryManagedCoachIdsByAdmin(user),
+          coachOwnerId
+        );
+      }
+      if (!scopedCoachIds.length) {
+        return { success: true, slots: [] };
+      }
+      if (scopedCoachIds.length === 1) {
+        const id = scopedCoachIds[0];
+        where = _.or([{ coachId: id }, { coachOwnerId: id }]);
+      } else {
+        where = _.or([{ coachId: _.in(scopedCoachIds) }, { coachOwnerId: _.in(scopedCoachIds) }]);
+      }
+    } else {
+      const coachId = requestedCoachId || coachOwnerId;
+      const whereList = [{ coachId }, { coachOwnerId }];
+      if (coachOpenId) {
+        whereList.push({ coachOpenId });
+      }
+      where = _.or(whereList);
     }
-    const where = _.or(whereList);
-    const slots = await queryScheduleSlots(where, true);
+    const lightweight = !!(event && (event.lightweight || event.recentOnly));
+    const requestedLimit = Number(event && event.limit ? event.limit : 8);
+    const slotsRaw = lightweight
+      ? await queryRecentScheduleSlots(where, true, requestedLimit)
+      : await queryScheduleSlots(where, true);
+    const slots = dedupScheduleSlotsByFingerprint(slotsRaw, { includeStatus: true });
+    if (lightweight) {
+      return {
+        success: true,
+        slots: sortScheduleListByDateTime(
+          slots.map((item) => mapScheduleSlot(item, 0, false)),
+          "date",
+          "startTime"
+        ),
+      };
+    }
     const slotIds = slots.map((item) => String(item && item._id ? item._id : "").trim()).filter(Boolean);
-    const { countBySlotId } = await getActiveBookingStatsBySlotIds(slotIds);
+    const { activeBookings } = await getActiveBookingStatsBySlotIds(slotIds);
+    const myUserId = String(user._id || "").trim();
+    const myOpenid = String(openid || user.openid || user._openid || "").trim();
+    const myBookedSlotMap = {};
+    const coachBookedCountBySlotId = {};
+    const studentBookedCountBySlotId = {};
+    (Array.isArray(activeBookings) ? activeBookings : []).forEach((booking) => {
+      const slotId = String(booking && booking.slotId ? booking.slotId : "").trim();
+      if (!slotId) {
+        return;
+      }
+      const roleText = resolveEffectiveScheduleBookerRole(booking);
+      if (roleText === "coach") {
+        coachBookedCountBySlotId[slotId] = (coachBookedCountBySlotId[slotId] || 0) + 1;
+      } else {
+        studentBookedCountBySlotId[slotId] = (studentBookedCountBySlotId[slotId] || 0) + 1;
+      }
+      const same = isSameScheduleBooker(
+        String(booking && booking.studentId ? booking.studentId : "").trim(),
+        String(booking && booking.studentOpenId ? booking.studentOpenId : "").trim(),
+        myUserId,
+        myOpenid
+      );
+      if (same) {
+        myBookedSlotMap[slotId] = true;
+      }
+    });
 
     return {
       success: true,
       slots: sortScheduleListByDateTime(
-        slots.map((item) => mapScheduleSlot(item, countBySlotId[item._id] || 0, false)),
+        slots.map((item) => {
+          const slotId = String(item && item._id ? item._id : "").trim();
+          const coachBookedCount = Math.max(0, Number(coachBookedCountBySlotId[slotId] || 0));
+          const studentBookedCount = Math.max(0, Number(studentBookedCountBySlotId[slotId] || 0));
+          const totalBookedCount = coachBookedCount + studentBookedCount;
+          const mapped = mapScheduleSlot(item, coachBookedCount, !!myBookedSlotMap[slotId]);
+          return {
+            ...mapped,
+            coachBookedCount,
+            studentBookedCount,
+            totalBookedCount,
+          };
+        }),
         "date",
         "startTime"
       ),
@@ -2308,7 +4658,11 @@ const listCoachScheduleSlots = async (event) => {
 
 const listStudentBookableSlots = async (event) => {
   try {
-    const { user, actorOpenid } = await resolveScheduleActorUser(event);
+    const forceStudentView = !!(event && (event.forceStudentView || event.forceStudent));
+    const actorEvent = forceStudentView
+      ? { ...(event && typeof event === "object" ? event : {}), expectedRole: "student" }
+      : event;
+    const { user, actorOpenid } = await resolveScheduleActorUser(actorEvent);
     if (!user || !user._id) {
       return { success: false, message: "user_not_found", slots: [] };
     }
@@ -2316,27 +4670,50 @@ const listStudentBookableSlots = async (event) => {
     if (role !== "student" && role !== "user" && role !== "coach" && role !== "admin") {
       return { success: false, message: "permission_denied", slots: [] };
     }
-
-    const coachId = String(
-      (event && event.coachId)
-      || user.coachId
-      || ""
-    ).trim();
-    if (!coachId) {
+    // 无身份账号（role=user）在学生视角下不开放预约：返回空列表，前端展示可预约 0
+    if (forceStudentView && role !== "student" && role !== "user") {
+      return { success: false, message: "permission_denied", slots: [] };
+    }
+    const isCoachViewer = !forceStudentView && (role === "coach" || role === "admin");
+    const _ = db.command;
+    const selfCoachId = String(user._id || "").trim();
+    const eventCoachIds = mergeUniqueIdList(
+      normalizeIdList(event && event.coachIds),
+      normalizeIdList(event && event.coachIDs),
+      event && event.coachId,
+      event && event.coachID
+    );
+    let coachIds = [];
+    if (isCoachViewer) {
+      if (role === "admin") {
+        const adminScopedCoachIds = eventCoachIds.length
+          ? await filterCoachIdsByAdminScope(user, eventCoachIds)
+          : await queryManagedCoachIdsByAdmin(user);
+        coachIds = mergeUniqueIdList(adminScopedCoachIds);
+      } else {
+        coachIds = await queryPeerCoachIdsByCoach(user);
+      }
+    } else {
+      coachIds = await resolveStudentSharedCoachIdsForSchedule(user, event);
+    }
+    if (!coachIds.length) {
       return {
         success: true,
         lessonPackage: mapStudentLessonPackage(user),
         slots: [],
       };
     }
-
-    const _ = db.command;
     const today = getTodayDateText();
-    const slots = await queryScheduleSlots({
-      coachId,
-      status: "open",
-      date: _.gte(today),
-    }, true);
+    const coachWhereList = coachIds.length === 1
+      ? [{ coachId: coachIds[0] }, { coachOwnerId: coachIds[0] }]
+      : [{ coachId: _.in(coachIds) }, { coachOwnerId: _.in(coachIds) }];
+    const where = _.and([
+      { status: "open" },
+      { date: _.gte(today) },
+      _.or(coachWhereList),
+    ]);
+    const slotsRaw = await queryScheduleSlots(where, true);
+    const slots = dedupScheduleSlotsByFingerprint(slotsRaw, { includeStatus: false });
 
     const slotIds = slots.map((item) => String(item && item._id ? item._id : "").trim()).filter(Boolean);
     const { countBySlotId, activeBookings } = await getActiveBookingStatsBySlotIds(slotIds);
@@ -2344,8 +4721,17 @@ const listStudentBookableSlots = async (event) => {
     const myOpenid = String(actorOpenid || user.openid || "").trim();
 
     const myBookedSlotMap = {};
+    const coachBookedCountBySlotId = {};
+    const studentBookedCountBySlotId = {};
     (activeBookings || []).forEach((item) => {
-      const same = isSameUser(
+      const itemSlotId = String(item && item.slotId ? item.slotId : "").trim();
+      const currentBookerRole = resolveEffectiveScheduleBookerRole(item);
+      if (itemSlotId && currentBookerRole === "coach") {
+        coachBookedCountBySlotId[itemSlotId] = (coachBookedCountBySlotId[itemSlotId] || 0) + 1;
+      } else if (itemSlotId) {
+        studentBookedCountBySlotId[itemSlotId] = (studentBookedCountBySlotId[itemSlotId] || 0) + 1;
+      }
+      const same = isSameScheduleBooker(
         String(item && item.studentId ? item.studentId : "").trim(),
         String(item && item.studentOpenId ? item.studentOpenId : "").trim(),
         myUserId,
@@ -2354,20 +4740,51 @@ const listStudentBookableSlots = async (event) => {
       if (!same) {
         return;
       }
-      const slotId = String(item && item.slotId ? item.slotId : "").trim();
-      if (slotId) {
-        myBookedSlotMap[slotId] = true;
+      if (itemSlotId) {
+        myBookedSlotMap[itemSlotId] = true;
       }
     });
 
     const lessonPackage = mapStudentLessonPackage(user);
+    const mappedSlots = slots.map((item) => {
+        const slotId = String(item && item._id ? item._id : "").trim();
+        const mapped = mapScheduleSlot(item, countBySlotId[slotId] || 0, !!myBookedSlotMap[slotId]);
+        const coachBookedCount = Math.max(0, Number(coachBookedCountBySlotId[slotId] || 0));
+        const studentBookedCount = Math.max(0, Number(studentBookedCountBySlotId[slotId] || 0));
+        if (isCoachViewer) {
+          const coachIsFull = coachBookedCount >= SCHEDULE_COACH_MAX_STUDENTS;
+          return {
+            ...mapped,
+            coachBookedCount,
+            bookedCount: coachBookedCount,
+            studentBookedCount,
+            remainingCount: Math.max(0, SCHEDULE_COACH_MAX_STUDENTS - coachBookedCount),
+            isFull: coachIsFull,
+            canBook: mapped.status === "open" && !mapped.isBookedByMe && !coachIsFull,
+          };
+        }
+        // Student booking is always unlimited by headcount.
+        return {
+          ...mapped,
+          coachBookedCount,
+          studentBookedCount,
+          canBook: mapped.status === "open" && !mapped.isBookedByMe,
+            isFull: false,
+        };
+      });
+    const preferredCoachIds = mergeUniqueIdList(
+      String(user && user.coachId ? user.coachId : "").trim(),
+      normalizeIdList(user && user.coachIds),
+      normalizeIdList(user && user.coachIDs),
+      normalizeIdList(user && user.coachids)
+    );
+    const finalSlots = isCoachViewer
+      ? mappedSlots
+      : dedupeStudentVisibleSlotsByTimeslot(mappedSlots, preferredCoachIds);
     return {
       success: true,
       lessonPackage,
-      slots: slots.map((item) => {
-        const slotId = String(item && item._id ? item._id : "").trim();
-        return mapScheduleSlot(item, countBySlotId[slotId] || 0, !!myBookedSlotMap[slotId]);
-      }),
+      slots: finalSlots,
     };
   } catch (e) {
     return {
@@ -2409,7 +4826,11 @@ const setStudentLessonQuota = async (event) => {
       return { success: false, message: "remaining_exceed_total" };
     }
 
-    const { user } = await resolveCurrentUser(event);
+    const { user } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      forceUserId: true,
+      expectedRole: "coach_or_admin",
+    });
     if (!user || !user._id) {
       return { success: false, message: "user_not_found" };
     }
@@ -2426,8 +4847,21 @@ const setStudentLessonQuota = async (event) => {
 
     if (role === "coach") {
       const coachId = String(user._id || "").trim();
-      const studentCoachId = String(student.coachId || "").trim();
-      if (!coachId || !studentCoachId || coachId !== studentCoachId) {
+      const studentCoachIds = extractUserCoachIds(student, null);
+      const peerCoachIds = await queryPeerCoachIdsByCoach(user);
+      const scopedCoachIds = mergeUniqueIdList(coachId, peerCoachIds);
+      const matchedCoach = studentCoachIds.some((id) => scopedCoachIds.includes(id));
+      if (!matchedCoach) {
+        const studentOwnerIds = extractUserAdminOwnerIds(student, null);
+        const coachOwnerIds = extractUserAdminOwnerIds(user, null);
+        const sameAdmin = studentOwnerIds.some((id) => coachOwnerIds.includes(id));
+        if (!sameAdmin) {
+          return { success: false, message: "student_not_assigned_to_coach" };
+        }
+      }
+    } else if (role === "admin") {
+      const canManageStudent = await isStudentManagedByAdmin(user, student);
+      if (!canManageStudent) {
         return { success: false, message: "permission_denied" };
       }
     }
@@ -2438,6 +4872,9 @@ const setStudentLessonQuota = async (event) => {
         [LESSON_TOTAL_FIELD]: totalLessons,
         [LESSON_REMAINING_FIELD]: remainingLessons,
         [LESSON_USED_FIELD]: usedLessons,
+        [LEGACY_LESSON_TOTAL_FIELD]: totalLessons,
+        [LEGACY_LESSON_REMAINING_FIELD]: remainingLessons,
+        [LEGACY_LESSON_USED_FIELD]: usedLessons,
         lessonUpdatedAt: db.serverDate(),
         updatedAt: db.serverDate(),
       },
@@ -2471,14 +4908,24 @@ const bookScheduleSlot = async (event) => {
       return { success: false, message: "slot_id_required" };
     }
 
-    const { user, actorOpenid } = await resolveScheduleActorUser(event);
+    const forceStudentView = !!(event && (event.forceStudentView || event.forceStudent));
+    const actorEvent = forceStudentView
+      ? { ...(event && typeof event === "object" ? event : {}), expectedRole: "student" }
+      : event;
+    const { user, actorOpenid } = await resolveScheduleActorUser(actorEvent);
     if (!user || !user._id) {
       return { success: false, message: "user_not_found" };
     }
     const role = normalizeRole(user.role);
-    if (role !== "student" && role !== "user") {
+    if (role !== "student" && role !== "user" && role !== "coach" && role !== "admin") {
       return { success: false, message: "permission_denied" };
     }
+    // 学生视角下仅允许已分配学员身份的账号预约
+    if (forceStudentView && role !== "student" && role !== "user") {
+      return { success: false, message: "permission_denied" };
+    }
+    const isCoachBooker = !forceStudentView && (role === "coach" || role === "admin");
+    const bookerRole = isCoachBooker ? "coach" : "student";
 
     const slotRes = await db.collection(SCHEDULE_SLOT_COLLECTION).doc(slotId).get().catch(() => null);
     const slot = slotRes && slotRes.data ? slotRes.data : null;
@@ -2489,19 +4936,27 @@ const bookScheduleSlot = async (event) => {
       return { success: false, message: "slot_not_open" };
     }
 
-    const studentCoachId = String(user.coachId || "").trim();
     const slotCoachId = String(slot.coachId || "").trim();
     const slotCoachOwnerId = String(slot.coachOwnerId || "").trim();
-    if (!studentCoachId || (studentCoachId !== slotCoachId && studentCoachId !== slotCoachOwnerId)) {
-      return { success: false, message: "not_your_coach_slot" };
+    if (!isCoachBooker) {
+      const studentCoachIds = await resolveStudentSharedCoachIdsForSchedule(user, event);
+      const matched = studentCoachIds.includes(slotCoachId) || studentCoachIds.includes(slotCoachOwnerId);
+      if (!studentCoachIds.length || !matched) {
+        return { success: false, message: "not_your_coach_slot" };
+      }
+    } else if (role === "admin") {
+      const scopedCoachIds = await filterCoachIdsByAdminScope(user, [slotCoachOwnerId || slotCoachId]);
+      if (!scopedCoachIds.length) {
+        return { success: false, message: "permission_denied" };
+      }
     }
 
     const studentId = String(user._id || "").trim();
     const studentOpenId = String(actorOpenid || user.openid || "").trim();
-    const studentName = String(user.name || user.nickName || "").trim() || "学员";
+    const studentName = String(user.name || user.nickName || "").trim() || "\u5b66\u5458";
 
     const _ = db.command;
-    const identityFilter = buildGenericIdentityFilter("studentId", "studentOpenId", studentId, studentOpenId);
+    const identityFilter = buildScheduleBookerIdentityFilter(studentId, studentOpenId);
     if (!identityFilter) {
       return { success: false, message: "user_identity_missing" };
     }
@@ -2527,13 +4982,6 @@ const bookScheduleSlot = async (event) => {
       return { success: false, message: "booking_conflict" };
     }
 
-    const consumeRes = await adjustStudentLessonPackage(studentId, -1);
-    if (!consumeRes || !consumeRes.success) {
-      return { success: false, message: (consumeRes && consumeRes.message) || "consume_lesson_failed" };
-    }
-    consumedStudentId = studentId;
-    shouldRollbackLesson = true;
-
     const activeSlotBookingRes = await db.collection(SCHEDULE_BOOKING_COLLECTION).where({
       slotId,
       status: "active",
@@ -2541,6 +4989,28 @@ const bookScheduleSlot = async (event) => {
     const activeCount = activeSlotBookingRes && typeof activeSlotBookingRes.total === "number"
       ? activeSlotBookingRes.total
       : 0;
+    let consumeRes = { success: true, lessonPackage: null };
+    if (isCoachBooker) {
+      const coachBookingCountRes = await db.collection(SCHEDULE_BOOKING_COLLECTION).where({
+        slotId,
+        status: "active",
+        bookerRole: "coach",
+      }).count().catch(() => ({ total: 0 }));
+      const coachBookingCount = coachBookingCountRes && typeof coachBookingCountRes.total === "number"
+        ? coachBookingCountRes.total
+        : 0;
+      if (coachBookingCount >= SCHEDULE_COACH_MAX_STUDENTS) {
+        return { success: false, message: "slot_full" };
+      }
+    } else {
+      // Student booking never enforces slot headcount.
+      consumeRes = await adjustStudentLessonPackage(studentId, -1);
+      if (!consumeRes || !consumeRes.success) {
+        return { success: false, message: (consumeRes && consumeRes.message) || "consume_lesson_failed" };
+      }
+      consumedStudentId = studentId;
+      shouldRollbackLesson = true;
+    }
 
     const addRes = await db.collection(SCHEDULE_BOOKING_COLLECTION).add({
       data: {
@@ -2548,10 +5018,13 @@ const bookScheduleSlot = async (event) => {
         coachId: slotCoachId,
         coachOwnerId: slotCoachOwnerId,
         coachOpenId: String(slot.coachOpenId || "").trim(),
-        coachName: String(slot.coachName || "").trim() || "教练",
+        coachName: String(slot.coachName || "").trim() || "\u6559\u7ec3",
         studentId,
         studentOpenId,
         studentName,
+        bookerRole,
+        bookerIsCoach: isCoachBooker,
+        bookerUserRole: role,
         title: String(slot.title || "").trim() || SCHEDULE_DEFAULT_TITLE,
         date: String(slot.date || "").trim(),
         startTime: String(slot.startTime || "").trim(),
@@ -2581,8 +5054,8 @@ const bookScheduleSlot = async (event) => {
       senderOpenId: studentOpenId,
       senderName: studentName,
       type: "schedule_booking",
-      title: "课表预约通知",
-      content: `${studentName}预约了 ${slot.date} ${slot.startTime}-${slot.endTime}`,
+      title: "\u8bfe\u7a0b\u9884\u7ea6\u901a\u77e5",
+      content: `${isCoachBooker ? "\u6559\u7ec3" : "\u5b66\u5458"}${studentName} \u9884\u7ea6\u4e86 ${slot.date} ${slot.startTime}-${slot.endTime}`,
       relatedId: bookingId,
       relatedType: "schedule_booking",
       relatedPath: "/pages/coach/schedule/manage/manage",
@@ -2593,14 +5066,14 @@ const bookScheduleSlot = async (event) => {
       studentName,
       scheduleTime: `${String(slot.date || "").trim()} ${String(slot.startTime || "").trim()}-${String(slot.endTime || "").trim()}`,
       courseTitle: String(slot.title || "").trim() || SCHEDULE_DEFAULT_TITLE,
-      remark: "学员预约了新课节",
+      remark: isCoachBooker ? "\u6709\u6559\u7ec3\u9884\u7ea6\u4e86\u8bfe\u7a0b" : "\u6709\u5b66\u5458\u9884\u7ea6\u4e86\u65b0\u8bfe\u7a0b",
     }).catch(() => null);
 
     shouldRollbackLesson = false;
     return {
       success: true,
       bookingId,
-      lessonPackage: consumeRes.lessonPackage || null,
+      lessonPackage: isCoachBooker ? null : (consumeRes.lessonPackage || null),
     };
   } catch (e) {
     if (shouldRollbackLesson && consumedStudentId) {
@@ -2616,7 +5089,13 @@ const bookScheduleSlot = async (event) => {
 
 const listMyScheduleBookings = async (event) => {
   try {
-    const { user, actorOpenid } = await resolveScheduleActorUser(event);
+    const asBooker = !!(event && event.asBooker);
+    const forceStudentView = !!(event && (event.forceStudentView || event.forceStudent));
+    const shouldStudentView = forceStudentView;
+    const actorEvent = shouldStudentView
+      ? { ...(event && typeof event === "object" ? event : {}), expectedRole: "student" }
+      : event;
+    const { user, actorOpenid } = await resolveScheduleActorUser(actorEvent);
     if (!user || !user._id) {
       return { success: false, message: "user_not_found", bookings: [] };
     }
@@ -2625,18 +5104,39 @@ const listMyScheduleBookings = async (event) => {
 
     const _ = db.command;
     let where = null;
-    if (role === "coach" || role === "admin") {
+    if (asBooker) {
+      const studentId = String(user._id || "").trim();
+      const studentOpenId = String(actorOpenid || user.openid || "").trim();
+      where = buildScheduleBookerIdentityFilter(studentId, studentOpenId);
+    } else if (role === "coach" || role === "admin") {
+      const requestedCoachId = String(event && event.coachId ? event.coachId : "").trim();
       const coachOwnerId = String(user._id || "").trim();
       const coachOpenId = String(actorOpenid || user.openid || "").trim();
-      const list = [{ coachOwnerId }, { coachId: coachOwnerId }];
-      if (coachOpenId) {
-        list.push({ coachOpenId });
+      const list = [];
+      if (role === "admin") {
+        const scopedCoachIds = requestedCoachId
+          ? await filterCoachIdsByAdminScope(user, [requestedCoachId])
+          : await queryManagedCoachIdsByAdmin(user);
+        if (!scopedCoachIds.length) {
+          return { success: true, bookings: [] };
+        }
+        if (scopedCoachIds.length === 1) {
+          const onlyCoachId = scopedCoachIds[0];
+          list.push({ coachOwnerId: onlyCoachId }, { coachId: onlyCoachId });
+        } else {
+          list.push({ coachOwnerId: _.in(scopedCoachIds) }, { coachId: _.in(scopedCoachIds) });
+        }
+      } else {
+        list.push({ coachOwnerId }, { coachId: coachOwnerId });
+        if (coachOpenId) {
+          list.push({ coachOpenId });
+        }
       }
       where = _.or(list);
     } else {
       const studentId = String(user._id || "").trim();
       const studentOpenId = String(actorOpenid || user.openid || "").trim();
-      where = buildGenericIdentityFilter("studentId", "studentOpenId", studentId, studentOpenId);
+      where = buildScheduleBookerIdentityFilter(studentId, studentOpenId);
     }
 
     if (!where) {
@@ -2673,7 +5173,11 @@ const cancelScheduleBooking = async (event) => {
       return { success: false, message: "booking_id_required" };
     }
 
-    const { user, actorOpenid } = await resolveScheduleActorUser(event);
+    const forceStudentView = !!(event && (event.forceStudentView || event.forceStudent));
+    const actorEvent = forceStudentView
+      ? { ...(event && typeof event === "object" ? event : {}), expectedRole: "student" }
+      : event;
+    const { user, actorOpenid } = await resolveScheduleActorUser(actorEvent);
     if (!user || !user._id) {
       return { success: false, message: "user_not_found" };
     }
@@ -2690,19 +5194,19 @@ const cancelScheduleBooking = async (event) => {
 
     const currentUserId = String(user._id || "").trim();
     const currentOpenid = String(actorOpenid || user.openid || "").trim();
-    const canByStudent = isSameUser(
+    const canByStudent = isSameScheduleBooker(
       String(booking.studentId || "").trim(),
       String(booking.studentOpenId || "").trim(),
       currentUserId,
       currentOpenid
     );
-    const canByCoach = isSameUser(
-      String(booking.coachOwnerId || booking.coachId || "").trim(),
-      String(booking.coachOpenId || "").trim(),
-      currentUserId,
-      currentOpenid
-    );
-    const canOperate = role === "admin" || canByStudent || canByCoach;
+    let canByAdminScope = false;
+    if (role === "admin" && !canByStudent) {
+      const bookingCoachId = String(booking.coachOwnerId || booking.coachId || "").trim();
+      const scopedCoachIds = await filterCoachIdsByAdminScope(user, [bookingCoachId]);
+      canByAdminScope = scopedCoachIds.length > 0;
+    }
+    const canOperate = canByStudent || canByAdminScope;
     if (!canOperate) {
       return { success: false, message: "permission_denied" };
     }
@@ -2733,7 +5237,7 @@ const cancelScheduleBooking = async (event) => {
     }
 
     const bookingStudentId = String(booking.studentId || "").trim();
-    if (bookingStudentId) {
+    if (resolveEffectiveScheduleBookerRole(booking) === "student" && bookingStudentId) {
       await adjustStudentLessonPackage(bookingStudentId, 1).catch(() => null);
     }
 
@@ -2772,12 +5276,17 @@ const cancelScheduleSlot = async (event) => {
       return { success: false, message: "slot_not_found" };
     }
 
-    const canOperate = role === "admin" || isSameUser(
+    let canOperate = isSameUser(
       String(slot.coachOwnerId || slot.coachId || "").trim(),
       String(slot.coachOpenId || "").trim(),
       String(user._id || "").trim(),
       String(openid || user.openid || "").trim()
     );
+    if (!canOperate && role === "admin") {
+      const slotCoachId = String(slot.coachOwnerId || slot.coachId || "").trim();
+      const scopedCoachIds = await filterCoachIdsByAdminScope(user, [slotCoachId]);
+      canOperate = scopedCoachIds.length > 0;
+    }
     if (!canOperate) {
       return { success: false, message: "permission_denied" };
     }
@@ -2811,7 +5320,7 @@ const cancelScheduleSlot = async (event) => {
 
       await Promise.all(activeBookings.map((item) => {
         const studentId = String(item && item.studentId ? item.studentId : "").trim();
-        if (!studentId) {
+        if (!studentId || resolveEffectiveScheduleBookerRole(item) !== "student") {
           return Promise.resolve(null);
         }
         return adjustStudentLessonPackage(studentId, 1).catch(() => null);
@@ -2823,10 +5332,10 @@ const cancelScheduleSlot = async (event) => {
           receiverOpenId: String(item.studentOpenId || "").trim(),
           senderUserId: String(slot.coachOwnerId || slot.coachId || "").trim(),
           senderOpenId: String(slot.coachOpenId || "").trim(),
-          senderName: String(slot.coachName || "").trim() || "教练",
+          senderName: String(slot.coachName || "").trim() || "\u6559\u7ec3",
           type: "schedule_slot_cancelled",
-          title: "课表取消通知",
-          content: `${slot.date} ${slot.startTime}-${slot.endTime} 的课表已取消`,
+          title: "\u8bfe\u7a0b\u53d6\u6d88\u901a\u77e5",
+          content: `${slot.date} ${slot.startTime}-${slot.endTime} \u8bfe\u7a0b\u5df2\u53d6\u6d88`,
           relatedId: slotId,
           relatedType: "schedule_slot",
           relatedPath: "/pages/student/schedule/list/list",
@@ -2843,6 +5352,157 @@ const cancelScheduleSlot = async (event) => {
     return {
       success: false,
       message: e && e.message ? e.message : "cancel_schedule_slot_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const cleanupDuplicateScheduleSlots = async (event) => {
+  try {
+    const { user } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      expectedRole: "admin",
+    });
+    if (!user || !user._id || normalizeRole(user.role) !== "admin") {
+      return { success: false, message: "permission_denied" };
+    }
+
+    const operatorId = String(user._id || "").trim();
+    const requestedCoachId = String(
+      (event && (event.coachId || event.targetCoachId || event.coachID || event.targetCoachID)) || ""
+    ).trim();
+    const _ = db.command;
+
+    let scopedCoachIds = [];
+    if (requestedCoachId) {
+      scopedCoachIds = mergeUniqueIdList(
+        await filterCoachIdsByAdminScope(user, [requestedCoachId]),
+        requestedCoachId === operatorId ? operatorId : ""
+      );
+      if (!scopedCoachIds.length) {
+        return { success: false, message: "permission_denied" };
+      }
+    } else {
+      scopedCoachIds = mergeUniqueIdList(
+        await queryManagedCoachIdsByAdmin(user),
+        operatorId
+      );
+    }
+    if (!scopedCoachIds.length) {
+      return {
+        success: true,
+        checkedCount: 0,
+        duplicateGroupCount: 0,
+        cleanedCount: 0,
+        skippedWithBookings: 0,
+        failedCount: 0,
+      };
+    }
+
+    const coachFilter = scopedCoachIds.length === 1
+      ? _.or([{ coachId: scopedCoachIds[0] }, { coachOwnerId: scopedCoachIds[0] }])
+      : _.or([{ coachId: _.in(scopedCoachIds) }, { coachOwnerId: _.in(scopedCoachIds) }]);
+    const where = _.and([
+      coachFilter,
+      { status: _.in(["open", "closed"]) },
+    ]);
+    const slots = await queryScheduleSlots(where, true);
+    if (!slots.length) {
+      return {
+        success: true,
+        checkedCount: 0,
+        duplicateGroupCount: 0,
+        cleanedCount: 0,
+        skippedWithBookings: 0,
+        failedCount: 0,
+      };
+    }
+
+    const slotIds = slots.map((item) => String(item && item._id ? item._id : "").trim()).filter(Boolean);
+    const { countBySlotId } = await getActiveBookingStatsBySlotIds(slotIds);
+
+    const grouped = {};
+    slots.forEach((slot) => {
+      const key = buildScheduleSlotFingerprint(slot, true);
+      if (!key) {
+        return;
+      }
+      if (!grouped[key]) {
+        grouped[key] = [];
+      }
+      grouped[key].push(slot);
+    });
+
+    const toCancel = [];
+    let duplicateGroupCount = 0;
+    let skippedWithBookings = 0;
+
+    Object.keys(grouped).forEach((key) => {
+      const list = Array.isArray(grouped[key]) ? grouped[key] : [];
+      if (list.length <= 1) {
+        return;
+      }
+      duplicateGroupCount += 1;
+      const ranked = list
+        .map((slot) => {
+          const id = String(slot && slot._id ? slot._id : "").trim();
+          const activeBookings = Math.max(0, Number(countBySlotId[id] || 0));
+          return {
+            slot,
+            id,
+            activeBookings,
+            ts: getDateTimestamp(slot && (slot.updatedAt || slot.createdAt)),
+          };
+        })
+        .sort((a, b) => {
+          if (a.activeBookings !== b.activeBookings) {
+            return b.activeBookings - a.activeBookings;
+          }
+          if (a.ts !== b.ts) {
+            return b.ts - a.ts;
+          }
+          return String(b.id || "").localeCompare(String(a.id || ""));
+        });
+
+      const keepId = String(ranked[0] && ranked[0].id ? ranked[0].id : "").trim();
+      ranked.slice(1).forEach((item) => {
+        if (!item.id || item.id === keepId) {
+          return;
+        }
+        if (item.activeBookings > 0) {
+          skippedWithBookings += 1;
+          return;
+        }
+        toCancel.push(item.id);
+      });
+    });
+
+    const updateTargets = Array.from(new Set(toCancel)).filter(Boolean);
+    const settled = await Promise.allSettled(updateTargets.map((slotId) =>
+      db.collection(SCHEDULE_SLOT_COLLECTION).doc(slotId).update({
+        data: {
+          status: "cancelled",
+          cancelReason: "duplicate_cleanup",
+          updatedAt: db.serverDate(),
+          duplicateCleanupAt: db.serverDate(),
+        },
+      })
+    ));
+    const cleanedCount = settled.filter((item) => item.status === "fulfilled").length;
+    const failedCount = settled.length - cleanedCount;
+
+    return {
+      success: true,
+      checkedCount: slots.length,
+      duplicateGroupCount,
+      cleanedCount,
+      skippedWithBookings,
+      failedCount,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "cleanup_duplicate_schedule_slots_failed",
       errMsg: e,
     };
   }
@@ -2865,7 +5525,7 @@ const maskPublisherName = (value) => {
 
 const splitPublisherNameAndTag = (value) => {
   const raw = String(value || "").trim();
-  const match = raw.match(/(助理|教练|管理员)$/);
+  const match = raw.match(/(\u52a9\u7406|\u6559\u7ec3|\u7ba1\u7406\u5458|Assistant|Coach|Admin)$/);
   if (!match) {
     return { name: raw, tag: "" };
   }
@@ -2873,6 +5533,59 @@ const splitPublisherNameAndTag = (value) => {
   return {
     name: raw.slice(0, Math.max(0, raw.length - tag.length)).trim(),
     tag,
+  };
+};
+
+const resolveScheduleCoachTarget = async (event, user, openid) => {
+  const role = normalizeRole(user && user.role);
+  const selfId = String(user && user._id ? user._id : "").trim();
+  const selfOpenid = String(openid || (user && user.openid) || "").trim();
+  const selfName = String((user && (user.name || user.nickName)) || "").trim() || "\u6559\u7ec3";
+  const requestedCoachId = String(event && event.coachId ? event.coachId : "").trim();
+
+  if (!selfId) {
+    return { errorMessage: "user_not_found" };
+  }
+
+  if (role !== "admin") {
+    return {
+      coachId: selfId,
+      coachOwnerId: selfId,
+      coachOpenId: selfOpenid,
+      coachName: selfName,
+    };
+  }
+
+  if (!requestedCoachId || requestedCoachId === selfId) {
+    return {
+      coachId: selfId,
+      coachOwnerId: selfId,
+      coachOpenId: selfOpenid,
+      coachName: selfName,
+    };
+  }
+
+  const managedCoachIds = await filterCoachIdsByAdminScope(user, [requestedCoachId]);
+  if (!managedCoachIds.length) {
+    return { errorMessage: "permission_denied" };
+  }
+
+  const targetRes = await db.collection(USER_COLLECTION).doc(requestedCoachId).get().catch(() => null);
+  const targetCoach = targetRes && targetRes.data ? targetRes.data : null;
+  if (!targetCoach || !targetCoach._id) {
+    return { errorMessage: "coach_not_found" };
+  }
+
+  const targetRole = normalizeRole(targetCoach.role);
+  if (targetRole !== "coach" && targetRole !== "admin") {
+    return { errorMessage: "target_not_coach" };
+  }
+
+  return {
+    coachId: requestedCoachId,
+    coachOwnerId: requestedCoachId,
+    coachOpenId: String(targetCoach.openid || "").trim(),
+    coachName: String(targetCoach.name || targetCoach.nickName || "").trim() || "\u6559\u7ec3",
   };
 };
 
@@ -2884,18 +5597,18 @@ const resolvePublisherTag = (user, event) => {
     || ""
   ).trim();
   const levelNum = Number(levelRaw);
-  if (levelRaw.includes("助理") || levelNum === 1 || levelRaw === "1") {
-    return "助理";
+  if (levelRaw.includes("Assistant") || levelNum === 1 || levelRaw === "1") {
+    return "\u52a9\u7406";
   }
   if (role === "admin") {
-    return "管理员";
+    return "\u7ba1\u7406\u5458";
   }
-  return "教练";
+  return "\u6559\u7ec3";
 };
 
 const formatPublisherDisplayName = (name, fallbackTag) => {
   const parsed = splitPublisherNameAndTag(name);
-  const roleTag = parsed.tag || String(fallbackTag || "教练").trim() || "教练";
+    const roleTag = parsed.tag || String(fallbackTag || "Coach").trim() || "Coach";
   const baseName = parsed.name || String(name || "").trim();
   if (!baseName) {
     return roleTag;
@@ -2915,7 +5628,7 @@ const buildPublisherNameInfo = (user, event) => {
   const displayName = formatPublisherDisplayName(rawName, roleTag);
   return {
     roleTag,
-    displayName: displayName || roleTag || "教练",
+        displayName: displayName || roleTag || "Coach",
   };
 };
 
@@ -2935,7 +5648,7 @@ const getDateTimestamp = (value) => {
 const normalizeStudentFlowerList = (value) => {
   const list = Array.isArray(value) ? value : [];
   return list
-    .map((item) => {
+  .map((item) => {
       const safe = item && typeof item === "object" ? item : {};
       const studentId = String(safe.studentId || "").trim();
       if (!studentId) {
@@ -2943,19 +5656,38 @@ const normalizeStudentFlowerList = (value) => {
       }
       return {
         studentId,
-        studentName: String(safe.studentName || "瀛﹀憳").trim() || "瀛﹀憳",
+        studentName: String(safe.studentName || "\u5b66\u5458").trim() || "\u5b66\u5458",
+        studentOpenId: String(safe.studentOpenId || "").trim(),
+        studentPhone: normalizePhone(safe.studentPhone || ""),
         flowerCount: normalizeFlowerCount(safe.flowerCount),
       };
     })
     .filter(Boolean);
 };
 
-const resolveViewerFlowerCount = (flowerList, viewerStudentId) => {
-  const studentId = String(viewerStudentId || "").trim();
-  if (!studentId) {
+const normalizeStudentNameKey = (value) => String(value || "").replace(/\s+/g, "").trim();
+
+const resolveViewerFlowerCount = (flowerList, viewerInfo, options) => {
+  const safeOptions = options && typeof options === "object" ? options : {};
+  const idOnly = !!safeOptions.idOnly;
+  const safeInfo = viewerInfo && typeof viewerInfo === "object"
+    ? viewerInfo
+    : { studentIds: mergeUniqueIdList(viewerInfo) };
+  const studentIds = mergeUniqueIdList(safeInfo.studentIds);
+  const studentOpenIds = idOnly ? [] : normalizeOpenIdList(safeInfo.studentOpenIds);
+  if (!studentIds.length && !studentOpenIds.length) {
     return 0;
   }
-  const matched = flowerList.find((item) => item.studentId === studentId);
+  let matched = flowerList.find((item) => {
+    const id = String(item && item.studentId ? item.studentId : "").trim();
+    return !!id && studentIds.includes(id);
+  });
+  if (!matched && studentOpenIds.length) {
+    matched = flowerList.find((item) => {
+      const openid = String(item && item.studentOpenId ? item.studentOpenId : "").trim();
+      return !!openid && studentOpenIds.includes(openid);
+    });
+  }
   return matched ? normalizeFlowerCount(matched.flowerCount) : 0;
 };
 
@@ -2963,13 +5695,19 @@ const mapTrainingReport = (item, options) => {
   const safeOptions = options && typeof options === "object" ? options : {};
   const includeContent = !!safeOptions.includeContent;
   const includeFlowerList = !!safeOptions.includeFlowerList;
-  const viewerStudentId = String(safeOptions.viewerStudentId || "").trim();
+  const viewerMatchByStudentIdOnly = !!safeOptions.viewerMatchByStudentIdOnly;
+  const viewerStudentIds = mergeUniqueIdList(safeOptions.viewerStudentIds, safeOptions.viewerStudentId);
+  const viewerStudentOpenIds = normalizeOpenIdList(safeOptions.viewerStudentOpenIds);
+  const viewerStudentPhones = normalizeIdList(safeOptions.viewerStudentPhones)
+    .map((item) => normalizePhone(item))
+    .filter(Boolean);
+  const viewerStudentNames = normalizeIdList(safeOptions.viewerStudentNames);
 
   const safe = item && typeof item === "object" ? item : {};
-  const coachRoleTag = String(safe.coachRoleTag || "").trim();
+  const coachRoleTag = String(safe.coachRoleTag || "Coach").trim();
   const coachName = formatPublisherDisplayName(
     String(safe.coachName || "").trim(),
-    coachRoleTag || "鏁欑粌"
+    coachRoleTag || "Coach"
   );
 
   const studentFlowerList = normalizeStudentFlowerList(safe.studentFlowerList);
@@ -2979,20 +5717,289 @@ const mapTrainingReport = (item, options) => {
 
   return {
     id: safe._id || "",
-    title: safe.title || "训练总反馈",
+        title: safe.title || "Training Summary",
     content: includeContent ? String(safe.content || "") : "",
     contentPreview: buildReportPreview(safe.content),
     coachId: String(safe.coachId || "").trim(),
-    coachName: coachName || "鏁欑粌",
+    coachName: coachName || "Coach",
     coachRoleTag,
     studentCount: resolveNumber(safe.studentCount),
     totalFlowerCount,
-    studentFlowerCount: resolveViewerFlowerCount(studentFlowerList, viewerStudentId),
+    studentFlowerCount: resolveViewerFlowerCount(studentFlowerList, {
+      studentIds: viewerStudentIds,
+      studentOpenIds: viewerStudentOpenIds,
+      studentPhones: viewerStudentPhones,
+      studentNames: viewerStudentNames,
+    }, {
+      idOnly: viewerMatchByStudentIdOnly,
+    }),
     studentFlowerList: includeFlowerList ? studentFlowerList : [],
     status: String(safe.status || "published"),
     createdAt: safe.createdAt || safe.updatedAt || null,
     updatedAt: safe.updatedAt || safe.createdAt || null,
   };
+};
+
+const TRAINING_REPORT_DURATION_FIELDS = [
+  "duration",
+  "trainingDuration",
+  "lessonDuration",
+  "classDuration",
+];
+
+const stripTrainingReportDurationFields = (report) => {
+  const safe = report && typeof report === "object" ? { ...report } : {};
+  TRAINING_REPORT_DURATION_FIELDS.forEach((field) => {
+    if (hasOwn(safe, field)) {
+      delete safe[field];
+    }
+  });
+  return safe;
+};
+
+const cleanupTrainingReportDurationFields = async (reportId, report) => {
+  const hasLegacyDurationField = TRAINING_REPORT_DURATION_FIELDS.some((field) => hasOwn(report, field));
+  if (!reportId || !hasLegacyDurationField) {
+    return;
+  }
+  const removeData = {};
+  TRAINING_REPORT_DURATION_FIELDS.forEach((field) => {
+    removeData[field] = db.command.remove();
+  });
+  await db.collection(TRAINING_REPORT_COLLECTION).doc(reportId).update({
+    data: removeData,
+  }).catch(() => null);
+};
+
+const resolveViewerFlowerCountFromReport = (report, viewerContext) => {
+  const idOnly = !!(viewerContext && viewerContext.idOnly);
+  const mapped = mapTrainingReport(report, {
+    includeContent: false,
+    includeFlowerList: false,
+    viewerStudentIds: viewerContext.studentIds,
+    viewerStudentOpenIds: viewerContext.studentOpenIds,
+    viewerStudentPhones: viewerContext.studentPhones,
+    viewerStudentNames: viewerContext.studentNames,
+    viewerMatchByStudentIdOnly: idOnly,
+  });
+  return normalizeFlowerCount(mapped.studentFlowerCount);
+};
+
+const sumViewerFlowersFromReports = (reports, viewerContext, options) => {
+  const safeOptions = options && typeof options === "object" ? options : {};
+  const minCreatedAtTs = Number.isFinite(Number(safeOptions.minCreatedAtTs))
+    ? Number(safeOptions.minCreatedAtTs)
+    : 0;
+  const list = Array.isArray(reports) ? reports : [];
+  return Math.round(list.reduce((sum, item) => {
+    if (String(item && item.status ? item.status : "").trim() !== "published") {
+      return sum;
+    }
+    if (minCreatedAtTs > 0) {
+      const reportTs = getDateTimestamp(item && (item.createdAt || item.updatedAt));
+      if (reportTs > 0 && reportTs < minCreatedAtTs) {
+        return sum;
+      }
+    }
+    return sum + resolveViewerFlowerCountFromReport(item, viewerContext);
+  }, 0) * 10) / 10;
+};
+
+const sumViewerFlowersFromNotifications = async (userIds, openids, options) => {
+  const safeOptions = options && typeof options === "object" ? options : {};
+  const idOnly = !!safeOptions.idOnly;
+  const minCreatedAtTs = Number.isFinite(Number(safeOptions.minCreatedAtTs))
+    ? Number(safeOptions.minCreatedAtTs)
+    : 0;
+  const idList = mergeUniqueIdList(userIds);
+  const openidList = idOnly ? [] : normalizeOpenIdList(openids);
+  const _ = db.command;
+  const whereList = [];
+  if (idList.length === 1) {
+    whereList.push({ receiverUserId: idList[0] });
+  } else if (idList.length > 1) {
+    whereList.push({ receiverUserId: _.in(idList) });
+  }
+  if (openidList.length === 1) {
+    whereList.push({ receiverOpenId: openidList[0] });
+  } else if (openidList.length > 1) {
+    whereList.push({ receiverOpenId: _.in(openidList) });
+  }
+  if (!whereList.length) {
+    return 0;
+  }
+  const receiverFilter = whereList.length > 1 ? _.or(whereList) : whereList[0];
+  const where = _.and([
+    receiverFilter,
+    { type: "training_report" },
+  ]);
+  const res = await db.collection(NOTIFICATION_COLLECTION)
+    .where(where)
+    .limit(500)
+    .get()
+    .catch(() => ({ data: [] }));
+  const list = res && Array.isArray(res.data) ? res.data : [];
+  const reportFlowerMap = {};
+  let looseTotal = 0;
+  list.forEach((item) => {
+    if (minCreatedAtTs > 0) {
+      const notifyTs = getDateTimestamp(item && (item.createdAt || item.updatedAt));
+      if (notifyTs > 0 && notifyTs < minCreatedAtTs) {
+        return;
+      }
+    }
+    const extra = item && typeof item.extra === "object" ? item.extra : {};
+    const value = normalizeFlowerCount(extra.flowerCount);
+    if (value <= 0) {
+      return;
+    }
+    const reportId = String(item && item.relatedId ? item.relatedId : "").trim();
+    if (!reportId) {
+      looseTotal += value;
+      return;
+    }
+    reportFlowerMap[reportId] = Math.max(Number(reportFlowerMap[reportId] || 0), value);
+  });
+  const reportTotal = Object.keys(reportFlowerMap).reduce((sum, key) => {
+    return sum + normalizeFlowerCount(reportFlowerMap[key]);
+  }, 0);
+  const total = looseTotal + reportTotal;
+  return Math.round(total * 10) / 10;
+};
+
+const queryTrainingReportNotificationFlowerMap = async (userIds, openids, options) => {
+  const safeOptions = options && typeof options === "object" ? options : {};
+  const idOnly = !!safeOptions.idOnly;
+  const minCreatedAtTs = Number.isFinite(Number(safeOptions.minCreatedAtTs))
+    ? Number(safeOptions.minCreatedAtTs)
+    : 0;
+  const idList = mergeUniqueIdList(userIds);
+  const openidList = idOnly ? [] : normalizeOpenIdList(openids);
+  const _ = db.command;
+  const whereList = [];
+  if (idList.length === 1) {
+    whereList.push({ receiverUserId: idList[0] });
+  } else if (idList.length > 1) {
+    whereList.push({ receiverUserId: _.in(idList) });
+  }
+  if (openidList.length === 1) {
+    whereList.push({ receiverOpenId: openidList[0] });
+  } else if (openidList.length > 1) {
+    whereList.push({ receiverOpenId: _.in(openidList) });
+  }
+  if (!whereList.length) {
+    return {};
+  }
+  const receiverFilter = whereList.length > 1 ? _.or(whereList) : whereList[0];
+  const where = _.and([
+    receiverFilter,
+    { type: "training_report" },
+  ]);
+  const res = await db.collection(NOTIFICATION_COLLECTION)
+    .where(where)
+    .limit(500)
+    .get()
+    .catch(() => ({ data: [] }));
+  const list = res && Array.isArray(res.data) ? res.data : [];
+  const map = {};
+  list.forEach((item) => {
+    if (minCreatedAtTs > 0) {
+      const notifyTs = getDateTimestamp(item && (item.createdAt || item.updatedAt));
+      if (notifyTs > 0 && notifyTs < minCreatedAtTs) {
+        return;
+      }
+    }
+    const reportId = String(item && item.relatedId ? item.relatedId : "").trim();
+    if (!reportId) {
+      return;
+    }
+    const extra = item && typeof item.extra === "object" ? item.extra : {};
+    const flowerCount = normalizeFlowerCount(extra.flowerCount);
+    if (flowerCount <= 0) {
+      return;
+    }
+    map[reportId] = Math.max(Number(map[reportId] || 0), flowerCount);
+  });
+  return map;
+};
+
+const queryUsersByIds = async (ids) => {
+  const idList = mergeUniqueIdList(ids);
+  if (!idList.length) {
+    return [];
+  }
+  const taskList = idList.map((id) => db.collection(USER_COLLECTION).doc(id).get().catch(() => null));
+  const resList = await Promise.all(taskList);
+  return resList
+    .map((res) => (res && res.data ? res.data : null))
+    .filter(Boolean);
+};
+
+const queryUsersByIdentityKeys = async (ids) => {
+  const keyList = mergeUniqueIdList(ids);
+  if (!keyList.length) {
+    return [];
+  }
+  const _ = db.command;
+  const chunks = splitIdList(keyList, 30);
+  const taskList = chunks.map((chunk) => {
+    const chunkKeys = mergeUniqueIdList(chunk);
+    const phoneKeys = chunkKeys
+      .map((item) => normalizePhone(item))
+      .filter((item) => isValidPhone(item));
+    const conditionList = [
+      { openid: _.in(chunkKeys) },
+      { _openid: _.in(chunkKeys) },
+    ];
+    if (phoneKeys.length) {
+      conditionList.push({ phone: _.in(phoneKeys) });
+    }
+    return db.collection(USER_COLLECTION).where(_.or(conditionList)).limit(1000).get().catch(() => ({ data: [] }));
+  });
+  const resList = await Promise.all(taskList);
+  const dedupMap = {};
+  const list = [];
+  resList.forEach((res) => {
+    const rows = Array.isArray(res && res.data) ? res.data : [];
+    rows.forEach((item) => {
+      const id = String(item && item._id ? item._id : "").trim();
+      const key = id || `open:${String(item && (item.openid || item._openid) ? (item.openid || item._openid) : "").trim()}`;
+      if (!key || dedupMap[key]) {
+        return;
+      }
+      dedupMap[key] = true;
+      list.push(item);
+    });
+  });
+  return list;
+};
+
+const resolveUserIdentityKeys = async (ids) => {
+  const baseIds = mergeUniqueIdList(ids);
+  if (!baseIds.length) {
+    return [];
+  }
+  const usersById = await queryUsersByIds(baseIds).catch(() => []);
+  const usersByIdentity = await queryUsersByIdentityKeys(baseIds).catch(() => []);
+  const users = mergeUniqueIdList(
+    usersById.map((item) => String(item && item._id ? item._id : "").trim()),
+    usersByIdentity.map((item) => String(item && item._id ? item._id : "").trim())
+  ).map((userId) => {
+    const byId = usersById.find((item) => String(item && item._id ? item._id : "").trim() === userId)
+      || usersByIdentity.find((item) => String(item && item._id ? item._id : "").trim() === userId);
+    return byId || null;
+  }).filter(Boolean);
+  const openIds = users.map((item) => String(item && (item.openid || item._openid) ? (item.openid || item._openid) : "").trim());
+  const phones = users.map((item) => normalizePhone(item && item.phone ? item.phone : ""));
+  const linkedCoachIds = users.reduce((acc, item) => {
+    const ids = extractUserCoachIds(item, null);
+    return acc.concat(Array.isArray(ids) ? ids : []);
+  }, []);
+  const linkedOwnerIds = users.reduce((acc, item) => {
+    const ids = extractUserAdminOwnerIds(item, null);
+    return acc.concat(Array.isArray(ids) ? ids : []);
+  }, []);
+  return mergeUniqueIdList(baseIds, openIds, phones, linkedCoachIds, linkedOwnerIds);
 };
 
 const queryTrainingReports = async (where) => {
@@ -3010,6 +6017,373 @@ const queryTrainingReports = async (where) => {
   }
 };
 
+const queryStudentsByCoachIds = async (coachIds) => {
+  const ids = Array.from(new Set((Array.isArray(coachIds) ? coachIds : []).map((id) => String(id || "").trim()).filter(Boolean)));
+  const keys = mergeUniqueIdList(ids);
+  if (!keys.length) {
+    return [];
+  }
+
+  const _ = db.command;
+  const where = _.or([
+    { coachId: _.in(keys) },
+    { coachID: _.in(keys) },
+    { coachIds: _.in(keys) },
+    { coachIDs: _.in(keys) },
+    { coachids: _.in(keys) },
+    { coachOwnerId: _.in(keys) },
+    { coachOwnerID: _.in(keys) },
+    { coachOwnerIds: _.in(keys) },
+    { coachOwnerIDs: _.in(keys) },
+    { coachOpenId: _.in(keys) },
+    { coachOpenID: _.in(keys) },
+    { coachOpenIds: _.in(keys) },
+    { coachOpenIDs: _.in(keys) },
+  ]);
+  const res = await db.collection(USER_COLLECTION).where(where).limit(1000).get().catch(() => ({ data: [] }));
+  const list = res && Array.isArray(res.data) ? res.data : [];
+  return list.filter((item) => {
+    const roleText = normalizeRole(item && item.role);
+    return roleText !== "coach" && roleText !== "admin";
+  });
+};
+
+const queryStudentsByAdminOwnerIds = async (adminOwnerIds) => {
+  const ids = mergeUniqueIdList(adminOwnerIds);
+  const keys = mergeUniqueIdList(ids);
+  if (!keys.length) {
+    return [];
+  }
+  const _ = db.command;
+  const where = _.or([
+    { [ADMIN_OWNER_ID_FIELD]: _.in(keys) },
+    { adminOwnerID: _.in(keys) },
+    { [ADMIN_OWNER_IDS_FIELD]: _.in(keys) },
+    { adminOwnerIDs: _.in(keys) },
+    { ownerId: _.in(keys) },
+    { ownerID: _.in(keys) },
+    { ownerIds: _.in(keys) },
+    { ownerIDs: _.in(keys) },
+  ]);
+  const res = await db.collection(USER_COLLECTION).where(where).limit(1000).get().catch(() => ({ data: [] }));
+  const list = res && Array.isArray(res.data) ? res.data : [];
+  return list.filter((item) => {
+    const roleText = normalizeRole(item && item.role);
+    return roleText !== "coach" && roleText !== "admin";
+  });
+};
+
+const backfillStudentsCoachIdsByAdminOwners = async (coachId, adminOwnerIds) => {
+  const targetCoachId = String(coachId || "").trim();
+  const ownerIds = mergeUniqueIdList(adminOwnerIds);
+  if (!targetCoachId || !ownerIds.length) {
+    return { success: true, patchedCount: 0 };
+  }
+
+  const students = await queryStudentsByAdminOwnerIds(ownerIds).catch(() => []);
+  if (!Array.isArray(students) || !students.length) {
+    return { success: true, patchedCount: 0 };
+  }
+
+  const patchTasks = [];
+  students.forEach((student) => {
+    const studentId = String(student && student._id ? student._id : "").trim();
+    if (!studentId) {
+      return;
+    }
+    const currentCoachIds = mergeUniqueIdList(extractUserCoachIds(student, null));
+    const nextCoachIds = mergeUniqueIdList(currentCoachIds, targetCoachId);
+    const sameLength = currentCoachIds.length === nextCoachIds.length;
+    const sameMembers = sameLength && currentCoachIds.every((id) => nextCoachIds.includes(id));
+    if (sameMembers) {
+      return;
+    }
+    const currentCoachId = String(student && student.coachId ? student.coachId : "").trim();
+    const patch = {
+      coachIds: nextCoachIds,
+      updatedAt: db.serverDate(),
+    };
+    if (!currentCoachId) {
+      patch.coachId = targetCoachId;
+    }
+    patchTasks.push(
+      db.collection(USER_COLLECTION).doc(studentId).update({ data: patch }).catch(() => null)
+    );
+  });
+
+  if (!patchTasks.length) {
+    return { success: true, patchedCount: 0 };
+  }
+  const res = await Promise.all(patchTasks);
+  const patchedCount = Array.isArray(res) ? res.filter(Boolean).length : 0;
+  return { success: true, patchedCount };
+};
+
+const queryBookedCoachIdsByStudent = async (studentUser, event) => {
+  const safeUser = studentUser && typeof studentUser === "object" ? studentUser : {};
+  const safeEvent = event && typeof event === "object" ? event : {};
+  const identityKeys = await resolveUserIdentityKeys(
+    mergeUniqueIdList(
+      String(safeUser._id || "").trim(),
+      String(safeUser.openid || safeUser._openid || "").trim(),
+      normalizePhone(safeUser.phone || ""),
+      String(safeEvent.userId || "").trim(),
+      String(safeEvent.studentId || "").trim()
+    )
+  );
+  if (!identityKeys.length) {
+    return [];
+  }
+  const _ = db.command;
+  const where = _.or([
+    { studentId: _.in(identityKeys) },
+    { studentOpenId: _.in(identityKeys) },
+  ]);
+  const res = await db.collection(SCHEDULE_BOOKING_COLLECTION)
+    .where(where)
+    .limit(1000)
+    .get()
+    .catch(() => ({ data: [] }));
+  const list = Array.isArray(res && res.data) ? res.data : [];
+  return mergeUniqueIdList(
+    list.map((item) => String(item && item.coachId ? item.coachId : "").trim()),
+    list.map((item) => String(item && item.coachOwnerId ? item.coachOwnerId : "").trim())
+  );
+};
+
+const queryNotifiedCoachIdsByStudent = async (studentUser, event) => {
+  const safeUser = studentUser && typeof studentUser === "object" ? studentUser : {};
+  const studentContext = await resolveStudentViewContext(safeUser, {
+    ...(event && typeof event === "object" ? event : {}),
+    strictIdentity: false,
+  }).catch(() => null);
+  const receiverFilter = studentContext
+    ? buildNotificationReceiverFilterByIdentities(
+      studentContext.studentIds,
+      studentContext.studentOpenIds
+    )
+    : buildNotificationReceiverFilter(
+      String(safeUser._id || "").trim(),
+      String(safeUser.openid || safeUser._openid || "").trim()
+    );
+  if (!receiverFilter) {
+    return [];
+  }
+  const _ = db.command;
+  const where = _.and([
+    receiverFilter,
+    { type: "schedule_slot_published" },
+  ]);
+  const res = await db.collection(NOTIFICATION_COLLECTION)
+    .where(where)
+    .orderBy("createdAt", "desc")
+    .limit(200)
+    .get()
+    .catch(() => ({ data: [] }));
+  const list = Array.isArray(res && res.data) ? res.data : [];
+  if (!list.length) {
+    return [];
+  }
+
+  const explicitCoachIds = mergeUniqueIdList(
+    list.map((item) => String(item && item.extra && item.extra.coachId ? item.extra.coachId : "").trim()),
+    list.map((item) => String(item && item.extra && item.extra.coachOwnerId ? item.extra.coachOwnerId : "").trim())
+  );
+  const senderIds = mergeUniqueIdList(
+    list.map((item) => String(item && item.senderUserId ? item.senderUserId : "").trim())
+  );
+  const candidateCoachIds = mergeUniqueIdList(explicitCoachIds, senderIds);
+  if (!candidateCoachIds.length) {
+    return [];
+  }
+  const users = await queryUsersByIds(candidateCoachIds).catch(() => []);
+  const validCoachIds = users
+    .filter((item) => {
+      const role = normalizeRole(item && item.role);
+      return role === "coach" || role === "admin";
+    })
+    .map((item) => String(item && item._id ? item._id : "").trim())
+    .filter(Boolean);
+  return mergeUniqueIdList(explicitCoachIds, validCoachIds);
+};
+
+const resolveStudentSharedCoachIdsForSchedule = async (studentUser, event) => {
+  const studentContext = await resolveStudentViewContext(studentUser, {
+    ...(event && typeof event === "object" ? event : {}),
+    strictIdentity: false,
+  }).catch(() => null);
+  const directCoachIds = mergeUniqueIdList(
+    extractUserCoachIds(studentUser, event),
+    studentContext && studentContext.coachIds
+  );
+  const ownerIds = extractUserAdminOwnerIds(studentUser, event);
+  const [bookedCoachIds, notifiedCoachIds] = await Promise.all([
+    queryBookedCoachIdsByStudent(studentUser, event).catch(() => []),
+    queryNotifiedCoachIdsByStudent(studentUser, event).catch(() => []),
+  ]);
+  if (!ownerIds.length) {
+    return mergeUniqueIdList(directCoachIds, bookedCoachIds, notifiedCoachIds);
+  }
+  const peerCoaches = await queryCoachUsersByAdminOwnerIds(ownerIds);
+  const peerCoachIds = peerCoaches
+    .map((item) => String(item && item._id ? item._id : "").trim())
+    .filter(Boolean);
+  if (!peerCoachIds.length) {
+    return mergeUniqueIdList(directCoachIds, bookedCoachIds, notifiedCoachIds);
+  }
+  const peerSet = new Set(peerCoachIds);
+  const pickInPeerScope = (ids) => mergeUniqueIdList(ids).filter((id) => peerSet.has(String(id || "").trim()));
+  const directScoped = pickInPeerScope(directCoachIds);
+  const bookedScoped = pickInPeerScope(bookedCoachIds);
+  const notifiedScoped = pickInPeerScope(notifiedCoachIds);
+  return mergeUniqueIdList(peerCoachIds, directScoped, bookedScoped, notifiedScoped);
+};
+
+const queryTrainingReportsByCoachIds = async (coachIds) => {
+  const ids = Array.from(new Set((Array.isArray(coachIds) ? coachIds : []).map((id) => String(id || "").trim()).filter(Boolean)));
+  if (!ids.length) {
+    return [];
+  }
+  const _ = db.command;
+  const where = _.or([
+    { coachId: _.in(ids) },
+    { coachOwnerId: _.in(ids) },
+  ]);
+  return queryTrainingReports(where);
+};
+
+const hasReportCoachPermissionForStudent = (studentCoachIds, reportCoachId, reportCoachOwnerId) => {
+  const ids = Array.from(new Set((Array.isArray(studentCoachIds) ? studentCoachIds : []).map((id) => String(id || "").trim()).filter(Boolean)));
+  if (!ids.length) {
+    return false;
+  }
+  const reportIds = [String(reportCoachId || "").trim(), String(reportCoachOwnerId || "").trim()].filter(Boolean);
+  if (!reportIds.length) {
+    return false;
+  }
+  return reportIds.some((id) => ids.includes(id));
+};
+
+const resolveStudentViewContext = async (user, event) => {
+  const safeUser = user && typeof user === "object" ? user : {};
+  const safeEvent = event && typeof event === "object" ? event : {};
+  const strictIdentity = !!(safeEvent.strictIdentity || safeEvent.strictFlowerIdentity);
+  const baseId = String(safeUser._id || "").trim();
+  const baseOpenId = String(safeUser.openid || safeUser._openid || "").trim();
+  const basePhone = normalizePhone(safeUser.phone || "");
+  const eventUserId = String(
+    safeEvent.userId || safeEvent.studentId || safeEvent.targetStudentId || ""
+  ).trim();
+
+  const studentIds = new Set(mergeUniqueIdList(baseId, strictIdentity ? "" : eventUserId));
+  const studentOpenIds = new Set(normalizeOpenIdList([baseOpenId]));
+  const studentPhones = new Set();
+  const studentNames = new Set();
+  if (!strictIdentity) {
+    normalizeIdList([basePhone]).map((item) => normalizePhone(item)).filter(Boolean).forEach((item) => {
+      studentPhones.add(item);
+    });
+    normalizeIdList([
+      String(safeUser.name || "").trim(),
+      String(safeUser.nickName || "").trim(),
+      String(safeEvent.studentName || "").trim(),
+    ])
+      .map((item) => normalizeStudentNameKey(item))
+      .filter(Boolean)
+      .forEach((item) => {
+        studentNames.add(item);
+      });
+  }
+  const coachIds = new Set(extractUserCoachIds(safeUser, safeEvent));
+
+  if (eventUserId && !strictIdentity) {
+    const eventUserList = await queryUsersByIds([eventUserId]);
+    eventUserList.forEach((item) => {
+      const roleText = normalizeRole(item && item.role);
+      if (roleText === "coach" || roleText === "admin") {
+        return;
+      }
+      const id = String(item && item._id ? item._id : "").trim();
+      const openid = String((item && (item.openid || item._openid)) ? (item.openid || item._openid) : "").trim();
+      const phone = normalizePhone(item && item.phone ? item.phone : "");
+      const nameKey = normalizeStudentNameKey(
+        String((item && (item.name || item.nickName)) || "").trim()
+      );
+      if (id) {
+        studentIds.add(id);
+      }
+      if (openid) {
+        studentOpenIds.add(openid);
+      }
+      if (phone) {
+        studentPhones.add(phone);
+      }
+      if (nameKey) {
+        studentNames.add(nameKey);
+      }
+      extractUserCoachIds(item, null).forEach((coachId) => {
+        if (coachId) {
+          coachIds.add(coachId);
+        }
+      });
+    });
+  }
+
+  const _ = db.command;
+  const whereList = [];
+  if (baseOpenId) {
+    whereList.push({ openid: baseOpenId });
+  }
+  if (isValidPhone(basePhone)) {
+    whereList.push({ phone: basePhone });
+  }
+  if (!strictIdentity && whereList.length) {
+    if (baseOpenId) {
+      whereList.push({ _openid: baseOpenId });
+    }
+    const where = whereList.length > 1 ? _.or(whereList) : whereList[0];
+    const aliasRes = await db.collection(USER_COLLECTION).where(where).limit(50).get().catch(() => ({ data: [] }));
+    const aliasList = aliasRes && Array.isArray(aliasRes.data) ? aliasRes.data : [];
+    aliasList.forEach((item) => {
+      const aliasRole = normalizeRole(item && item.role);
+      if (aliasRole === "coach" || aliasRole === "admin") {
+        return;
+      }
+      const id = String(item && item._id ? item._id : "").trim();
+      const openid = String((item && (item.openid || item._openid)) ? (item.openid || item._openid) : "").trim();
+      const phone = normalizePhone(item && item.phone ? item.phone : "");
+      if (id) {
+        studentIds.add(id);
+      }
+      if (openid) {
+        studentOpenIds.add(openid);
+      }
+      if (phone) {
+        studentPhones.add(phone);
+      }
+      const nameKey = normalizeStudentNameKey(
+        String((item && (item.name || item.nickName)) || "").trim()
+      );
+      if (nameKey) {
+        studentNames.add(nameKey);
+      }
+      extractUserCoachIds(item, null).forEach((coachId) => {
+        if (coachId) {
+          coachIds.add(coachId);
+        }
+      });
+    });
+  }
+
+  return {
+    studentIds: Array.from(studentIds),
+    studentOpenIds: Array.from(studentOpenIds),
+    studentPhones: Array.from(studentPhones),
+    studentNames: Array.from(studentNames),
+    coachIds: Array.from(coachIds),
+  };
+};
+
 const publishTrainingReport = async (event) => {
   try {
     const { user, openid } = await resolveCurrentUser(event);
@@ -3024,45 +6398,52 @@ const publishTrainingReport = async (event) => {
 
     const coachId = String(user._id || "").trim();
     const legacyCoachId = String(event && event.coachId ? event.coachId : "").trim();
-    const coachOpenId = String(openid || user.openid || "").trim();
+    const coachOpenId = String(openid || user.openid || user._openid || "").trim();
     const publisherInfo = buildPublisherNameInfo(user, event);
     const coachName = publisherInfo.displayName;
     const coachRoleTag = publisherInfo.roleTag;
-    const title = normalizeReportText(event && event.title, 40) || "训练总反馈";
+        const title = normalizeReportText(event && event.title, 40) || "Training Summary";
     const content = normalizeReportText(event && event.content, 3000);
 
     if (!content || content.length < 2) {
       return { success: false, message: "report_content_required" };
     }
 
-    const primaryStudentRes = await db.collection(USER_COLLECTION).where({
-      coachId,
-    }).limit(500).get().catch(() => ({ data: [] }));
-    let students = (primaryStudentRes && primaryStudentRes.data ? primaryStudentRes.data : [])
-      .filter((item) => {
-        const roleText = normalizeRole(item && item.role);
-        return roleText !== "coach" && roleText !== "admin";
-      });
-    let effectiveCoachId = coachId;
-
-    // 閸忕厧顔愰崢鍡楀蕉閺佺増宓侀敍姘冲鐎涳妇鏁撶紒鎴濈暰閸︺劍妫?coachId閿涘牊婀伴崷鎵处鐎涙ê鈧》绱氭稉濠忕礉閼奉亜濮╅崶鐐衡偓鈧拠璇插絿
-    if (!students.length && legacyCoachId && legacyCoachId !== coachId) {
-      const legacyStudentRes = await db.collection(USER_COLLECTION).where({
-        coachId: legacyCoachId,
-      }).limit(500).get().catch(() => ({ data: [] }));
-      const legacyStudents = (legacyStudentRes && legacyStudentRes.data ? legacyStudentRes.data : [])
-        .filter((item) => {
-          const roleText = normalizeRole(item && item.role);
-          return roleText !== "coach" && roleText !== "admin";
-        });
-      if (legacyStudents.length) {
-        students = legacyStudents;
-        effectiveCoachId = legacyCoachId;
+    // Coach account should only operate on its own students.
+    // Avoid mixing legacy student coachId/coachIds or phone aliases.
+    const coachIdCandidates = role === "admin"
+      ? mergeUniqueIdList(
+        coachId,
+        legacyCoachId,
+        normalizeIdList(event && event.coachIds),
+        normalizeIdList(user && user.coachIds),
+        user && user.coachId
+      )
+      : mergeUniqueIdList(coachId);
+    const students = await queryStudentsByCoachIds(coachIdCandidates);
+    const countMap = {};
+    coachIdCandidates.forEach((id) => {
+      countMap[id] = 0;
+    });
+    students.forEach((item) => {
+      const itemCoachId = String(item && item.coachId ? item.coachId : "").trim();
+      if (itemCoachId && hasOwn(countMap, itemCoachId)) {
+        countMap[itemCoachId] = Number(countMap[itemCoachId] || 0) + 1;
       }
-    }
+    });
+    let effectiveCoachId = String(coachId || "").trim();
+    let maxCount = Number(countMap[effectiveCoachId] || 0);
+    coachIdCandidates.forEach((id) => {
+      const count = Number(countMap[id] || 0);
+      if (!effectiveCoachId || count > maxCount) {
+        effectiveCoachId = id;
+        maxCount = count;
+      }
+    });
 
     const rawStudentFlowers = Array.isArray(event && event.studentFlowers) ? event.studentFlowers : [];
     const inputFlowerMap = {};
+    const inputStudentNameMap = {};
     rawStudentFlowers.forEach((item) => {
       const safe = item && typeof item === "object" ? item : {};
       const studentId = String(safe.studentId || "").trim();
@@ -3070,21 +6451,73 @@ const publishTrainingReport = async (event) => {
         return;
       }
       inputFlowerMap[studentId] = normalizeFlowerCount(safe.flowerCount);
+      const studentName = String(safe.studentName || "").trim();
+      if (studentName) {
+        inputStudentNameMap[studentId] = studentName;
+      }
+    });
+    const inputStudentIds = Object.keys(inputFlowerMap);
+
+    const profileMap = {};
+    students.forEach((student) => {
+      const studentId = String(student && student._id ? student._id : "").trim();
+      if (studentId) {
+        profileMap[studentId] = student;
+      }
+    });
+    const userByInputIds = await queryUsersByIds(inputStudentIds);
+    userByInputIds.forEach((student) => {
+      const studentId = String(student && student._id ? student._id : "").trim();
+      if (studentId) {
+        profileMap[studentId] = student;
+      }
     });
 
-    const studentFlowerList = students
-      .map((student) => {
-        const studentId = String(student && student._id ? student._id : "").trim();
-        if (!studentId) {
-          return null;
-        }
-        return {
+    const finalStudentIds = inputStudentIds.length
+      ? inputStudentIds
+      : students
+        .map((student) => String(student && student._id ? student._id : "").trim())
+        .filter(Boolean);
+    const completedLessonCountMap = await countCompletedLessonsByStudentIds(finalStudentIds, coachIdCandidates);
+    const invalidStudents = [];
+
+    const studentFlowerList = finalStudentIds.map((studentId) => {
+      const student = profileMap[studentId] || {};
+      const studentName = String(
+        inputStudentNameMap[studentId]
+        || student.name
+        || student.nickName
+        || "\u5b66\u5458"
+      ).trim() || "\u5b66\u5458";
+      const requestedFlowerCount = normalizeFlowerCount(inputFlowerMap[studentId]);
+      const completedLessonCount = Math.max(0, Number(completedLessonCountMap[studentId] || 0));
+      const eligibility = resolveFlowerEligibilityByStudent(student, completedLessonCount);
+      const canReceiveFlower = eligibility.canReceiveFlower;
+      if (!canReceiveFlower && requestedFlowerCount > 0) {
+        invalidStudents.push({
           studentId,
-          studentName: String((student && (student.name || student.nickName)) || "瀛﹀憳").trim() || "瀛﹀憳",
-          flowerCount: normalizeFlowerCount(inputFlowerMap[studentId]),
-        };
-      })
-      .filter(Boolean);
+          studentName,
+          requestedFlowerCount,
+          reason: eligibility.reason,
+        });
+      }
+      return {
+        studentId,
+        studentName,
+        studentOpenId: String(
+          (student && (student.openid || student._openid)) ? (student.openid || student._openid) : ""
+        ).trim(),
+        studentPhone: normalizePhone(student && student.phone ? student.phone : ""),
+        flowerCount: canReceiveFlower ? requestedFlowerCount : 0,
+      };
+    }).filter(Boolean);
+    if (invalidStudents.length) {
+      return {
+        success: false,
+        message: "flower_requires_completed_lesson",
+        invalidStudents,
+      };
+    }
     const totalFlowerCount = sumFlowerCount(studentFlowerList);
 
     const addRes = await db.collection(TRAINING_REPORT_COLLECTION).add({
@@ -3098,7 +6531,7 @@ const publishTrainingReport = async (event) => {
         coachRoleTag,
         receiverScope: "coach_students",
         status: "published",
-        studentCount: students.length,
+        studentCount: studentFlowerList.length,
         totalFlowerCount,
         studentFlowerList,
         createdAt: db.serverDate(),
@@ -3110,21 +6543,27 @@ const publishTrainingReport = async (event) => {
       return { success: false, message: "report_create_failed" };
     }
 
-    const notifyTitle = "璁粌鎶ュ憡";
-    const notifyContentBase = `${coachName}鍙戝竷浜嗚缁冩€诲弽棣堬細${title}`;
+    const notifyTitle = "\u8bad\u7ec3\u62a5\u544a";
+    const notifyContentBase = `${coachName} \u53d1\u5e03\u4e86\u8bad\u7ec3\u62a5\u544a\uff1a${title}`;
     const notifyPath = `/pages/student/report/detail/detail?id=${reportId}`;
-    const notifyTasks = students
-      .filter((student) => student && (student._id || student.openid))
-      .map((student) => {
-        const studentId = String(student._id || "").trim();
-        const flowerInfo = studentFlowerList.find((item) => item.studentId === studentId);
+    const notifyTasks = studentFlowerList
+      .map((flowerInfo) => {
+        const studentId = String(flowerInfo && flowerInfo.studentId ? flowerInfo.studentId : "").trim();
+        const student = profileMap[studentId] || {};
+        const receiverUserId = String(student && student._id ? student._id : studentId).trim();
+        const receiverOpenId = String(
+          (student && (student.openid || student._openid)) ? (student.openid || student._openid) : ""
+        ).trim();
+        if (!receiverUserId && !receiverOpenId) {
+          return null;
+        }
         const flowerCount = normalizeFlowerCount(flowerInfo && flowerInfo.flowerCount);
         const notifyContent = flowerCount > 0
-          ? `${notifyContentBase}，获得${flowerCount}朵小红花`
+          ? `${notifyContentBase}\uFF0C\u5E76\u8D60\u9001\u4E86 ${flowerCount} \u6735\u5C0F\u7EA2\u82B1`
           : notifyContentBase;
         return createNotification({
-          receiverUserId: String(student._id || "").trim(),
-          receiverOpenId: String(student.openid || "").trim(),
+          receiverUserId,
+          receiverOpenId,
           senderUserId: coachId,
           senderOpenId: coachOpenId,
           senderName: coachName,
@@ -3142,7 +6581,8 @@ const publishTrainingReport = async (event) => {
             flowerCount,
           },
         }).catch(() => null);
-      });
+      })
+      .filter(Boolean);
 
     if (notifyTasks.length) {
       await Promise.allSettled(notifyTasks);
@@ -3151,13 +6591,128 @@ const publishTrainingReport = async (event) => {
     return {
       success: true,
       reportId,
-      studentCount: students.length,
+      studentCount: studentFlowerList.length,
       totalFlowerCount,
     };
   } catch (e) {
     return {
       success: false,
       message: e && e.message ? e.message : "publish_training_report_failed",
+      errMsg: e,
+    };
+  }
+};
+
+const mapCoachSharedStudent = (item) => {
+  const safe = item && typeof item === "object" ? item : {};
+  const id = String((safe._id || safe.id || safe.openid || safe._openid) || "").trim();
+  return {
+    id,
+    _id: id,
+    name: String(safe.name || safe.nickName || "Student").trim() || "Student",
+    nickName: String(safe.nickName || safe.name || "").trim(),
+    phone: normalizePhone(safe.phone || ""),
+    avatarUrl: String(safe.avatarUrl || "").trim(),
+    status: String(safe.status || "active").trim() || "active",
+    role: normalizeRole(safe.role),
+    coachId: String(safe.coachId || "").trim(),
+    coachIds: mergeUniqueIdList(
+      normalizeIdList(safe.coachIds),
+      normalizeIdList(safe.coachIDs),
+      normalizeIdList(safe.coachids),
+      safe.coachId,
+      safe.coachID,
+      safe.coachid
+    ),
+    lessonTotal: toNonNegativeInt(safe[LESSON_TOTAL_FIELD]),
+    lessonRemaining: toNonNegativeInt(
+      typeof safe[LESSON_REMAINING_FIELD] === "undefined"
+        ? safe[LESSON_TOTAL_FIELD]
+        : safe[LESSON_REMAINING_FIELD]
+    ),
+    lessonUsed: toNonNegativeInt(
+      typeof safe[LESSON_USED_FIELD] === "undefined"
+        ? Math.max(0, toNonNegativeInt(safe[LESSON_TOTAL_FIELD]) - toNonNegativeInt(safe[LESSON_REMAINING_FIELD]))
+        : safe[LESSON_USED_FIELD]
+    ),
+    studentSince: safe.studentSince || "",
+    updatedAt: safe.updatedAt || safe.roleUpdatedAt || safe.createdAt || null,
+    createdAt: safe.createdAt || null,
+  };
+};
+
+const listCoachSharedStudents = async (event) => {
+  try {
+    const { user } = await resolveCurrentUser({
+      ...(event && typeof event === "object" ? event : {}),
+      expectedRole: "coach_or_admin",
+    });
+    if (!user || !user._id) {
+      return { success: false, message: "user_not_found", students: [] };
+    }
+    const role = normalizeRole(user.role);
+    if (role !== "coach" && role !== "admin") {
+      return { success: false, message: "permission_denied", students: [] };
+    }
+
+    let scopedCoachIds = [];
+    if (role === "admin") {
+      const eventCoachIds = mergeUniqueIdList(
+        normalizeIdList(event && event.coachIds),
+        normalizeIdList(event && event.coachIDs),
+        event && event.coachId,
+        event && event.coachID
+      );
+      scopedCoachIds = eventCoachIds.length
+        ? await filterCoachIdsByAdminScope(user, eventCoachIds)
+        : await queryManagedCoachIdsByAdmin(user);
+      scopedCoachIds = mergeUniqueIdList(scopedCoachIds, String(user._id || "").trim());
+    } else {
+      scopedCoachIds = await queryPeerCoachIdsByCoach(user);
+    }
+
+    const scopedOwnerIds = role === "admin"
+      ? mergeUniqueIdList(String(user._id || "").trim(), extractUserAdminOwnerIds(user, event))
+      : extractUserAdminOwnerIds(user, event);
+
+    const [studentsByCoach, studentsByOwner] = await Promise.all([
+      scopedCoachIds.length ? queryStudentsByCoachIds(scopedCoachIds).catch(() => []) : Promise.resolve([]),
+      scopedOwnerIds.length ? queryStudentsByAdminOwnerIds(scopedOwnerIds).catch(() => []) : Promise.resolve([]),
+    ]);
+
+    const merged = [].concat(studentsByCoach || [], studentsByOwner || []);
+    const dedup = {};
+    merged.forEach((item) => {
+      const id = String((item && (item._id || item.id || item.openid || item._openid)) || "").trim();
+      if (!id || dedup[id]) {
+        return;
+      }
+      const itemRole = normalizeRole(item && item.role);
+      if (itemRole === "coach" || itemRole === "admin") {
+        return;
+      }
+      dedup[id] = mapCoachSharedStudent(item);
+    });
+
+    const students = Object.keys(dedup)
+      .map((id) => dedup[id])
+      .sort((a, b) => {
+        const aTs = getDateTimestamp(a && (a.updatedAt || a.createdAt));
+        const bTs = getDateTimestamp(b && (b.updatedAt || b.createdAt));
+        return bTs - aTs;
+      });
+
+    return {
+      success: true,
+      students,
+      coachIds: scopedCoachIds,
+      adminOwnerIds: scopedOwnerIds,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      message: e && e.message ? e.message : "list_coach_shared_students_failed",
+      students: [],
       errMsg: e,
     };
   }
@@ -3179,39 +6734,20 @@ const listCoachReportStudents = async (event) => {
     const idSet = new Set();
     const eventCoachId = String(event && event.coachId ? event.coachId : "").trim();
     const eventCoachIds = normalizeIdList(event && event.coachIds);
-    eventCoachIds.forEach((id) => {
-      if (id) {
-        idSet.add(id);
-      }
-    });
+
     if (role === "admin") {
+      eventCoachIds.forEach((id) => {
+        if (id) {
+          idSet.add(id);
+        }
+      });
       const adminTargetCoachId = eventCoachId || coachOwnerId;
       if (adminTargetCoachId) {
         idSet.add(adminTargetCoachId);
       }
-    } else {
-      if (coachOwnerId) {
-        idSet.add(coachOwnerId);
-      }
-      if (eventCoachId) {
-        idSet.add(eventCoachId);
-      }
-
-      const phone = normalizePhone((event && event.phone) || user.phone || "");
-      if (isValidPhone(phone)) {
-        const _ = db.command;
-        const coachAliasRes = await db.collection(USER_COLLECTION).where({
-          phone,
-          role: _.in(["coach", "admin"]),
-        }).limit(20).get().catch(() => ({ data: [] }));
-        const aliasList = coachAliasRes && Array.isArray(coachAliasRes.data) ? coachAliasRes.data : [];
-        aliasList.forEach((item) => {
-          const id = String(item && item._id ? item._id : "").trim();
-          if (id) {
-            idSet.add(id);
-          }
-        });
-      }
+    } else if (coachOwnerId) {
+      // Coach account only uses own id to avoid cross-account student leakage.
+      idSet.add(coachOwnerId);
     }
 
     const coachIds = Array.from(idSet).filter(Boolean);
@@ -3223,20 +6759,7 @@ const listCoachReportStudents = async (event) => {
       };
     }
 
-    const studentGroupRes = await Promise.all(
-      coachIds.map((coachId) => db.collection(USER_COLLECTION).where({ coachId }).limit(500).get().catch(() => ({ data: [] })))
-    );
-    const rawStudents = [];
-    studentGroupRes.forEach((res) => {
-      const list = res && Array.isArray(res.data) ? res.data : [];
-      list.forEach((item) => {
-        const roleText = normalizeRole(item && item.role);
-        if (roleText === "coach" || roleText === "admin") {
-          return;
-        }
-        rawStudents.push(item);
-      });
-    });
+    const rawStudents = await queryStudentsByCoachIds(coachIds);
 
     const dedupMap = {};
     const students = [];
@@ -3246,11 +6769,32 @@ const listCoachReportStudents = async (event) => {
         return;
       }
       dedupMap[id] = true;
+      const lessonPackage = mapStudentLessonPackage(item);
+      const hasLessonPackage = !!lessonPackage.enabled && lessonPackage.totalLessons > 0;
       students.push({
         id,
         coachId: String(item && item.coachId ? item.coachId : "").trim(),
-        name: String((item && (item.name || item.nickName)) || "学员").trim() || "学员",
+        name: String((item && (item.name || item.nickName)) || "Student").trim() || "Student",
+        hasLessonPackage,
       });
+    });
+    const completedLessonCountMap = await countCompletedLessonsByStudentIds(
+      students.map((item) => String(item && item.id ? item.id : "").trim()),
+      coachIds
+    );
+    const studentsWithLessonState = students.map((item) => {
+      const studentId = String(item && item.id ? item.id : "").trim();
+      const completedLessonCount = Math.max(0, Number(completedLessonCountMap[studentId] || 0));
+      const hasLessonPackage = !!(item && item.hasLessonPackage);
+      const canReceiveFlower = hasLessonPackage && completedLessonCount > 0;
+      return {
+        ...item,
+        completedLessonCount,
+        canReceiveFlower,
+        flowerDisabledReason: canReceiveFlower
+          ? ""
+          : (hasLessonPackage ? "no_completed_lesson" : "lesson_package_not_configured"),
+      };
     });
 
     const countMap = {};
@@ -3276,7 +6820,7 @@ const listCoachReportStudents = async (event) => {
 
     return {
       success: true,
-      students,
+      students: studentsWithLessonState,
       effectiveCoachId: effectiveCoachId || coachOwnerId,
     };
   } catch (e) {
@@ -3346,29 +6890,111 @@ const listStudentTrainingReports = async (event) => {
     }
 
     const role = normalizeRole(user.role);
-    let coachId = "";
-    if (role === "coach" || role === "admin") {
-      coachId = String(event && event.coachId ? event.coachId : user._id).trim();
+    const isStudentViewerRole = role === "student" || role === "user";
+    const forceStudentView = !!(event && (event.forceStudentView || event.forceStudent));
+    let viewerContext = {
+      studentIds: [],
+      studentOpenIds: [],
+      studentPhones: [],
+      studentNames: [],
+    };
+    const studentSinceTs = getDateTimestamp(
+      user && (user.studentSince || user.roleUpdatedAt || user.createdAt)
+    );
+    let coachIds = [];
+    if (!forceStudentView && (role === "coach" || role === "admin")) {
+      coachIds = mergeUniqueIdList(
+        String(event && event.coachId ? event.coachId : user._id).trim(),
+        normalizeIdList(event && event.coachIds)
+      );
     } else {
-      coachId = String(user.coachId || "").trim();
+      viewerContext = await resolveStudentViewContext(user, {
+        ...(event && typeof event === "object" ? event : {}),
+        strictIdentity: false,
+      });
+      coachIds = viewerContext.coachIds;
+    }
+    const viewerContextForFlower = isStudentViewerRole
+      ? {
+        studentIds: viewerContext.studentIds,
+        studentOpenIds: viewerContext.studentOpenIds,
+        studentPhones: viewerContext.studentPhones,
+        studentNames: viewerContext.studentNames,
+        idOnly: false,
+      }
+      : viewerContext;
+
+    if (!coachIds.length) {
+      const fallbackReports = await queryTrainingReports({ status: "published" });
+      const matchedReports = fallbackReports
+        .filter((item) => {
+          if (!isStudentViewerRole || !(studentSinceTs > 0)) {
+            return true;
+          }
+          const reportTs = getDateTimestamp(item && (item.createdAt || item.updatedAt));
+          return !(reportTs > 0 && reportTs < studentSinceTs);
+        })
+        .map((item) => ({
+          item,
+          flower: resolveViewerFlowerCountFromReport(item, viewerContextForFlower),
+        }))
+        .filter((entry) => entry.flower > 0)
+        .map((entry) => mapTrainingReport(entry.item, {
+          includeContent: false,
+          includeFlowerList: false,
+          viewerStudentIds: viewerContextForFlower.studentIds,
+          viewerStudentOpenIds: viewerContextForFlower.studentOpenIds,
+          viewerStudentPhones: viewerContextForFlower.studentPhones,
+          viewerStudentNames: viewerContextForFlower.studentNames,
+          viewerMatchByStudentIdOnly: !!viewerContextForFlower.idOnly,
+        }));
+      return { success: true, reports: matchedReports };
     }
 
-    if (!coachId) {
-      return { success: true, reports: [] };
-    }
-
-    const list = await queryTrainingReports({
-      coachId,
-      status: "published",
-    });
-    const userId = String(user._id || "").trim();
-    return {
-      success: true,
-      reports: list.map((item) => mapTrainingReport(item, {
+    const list = await queryTrainingReportsByCoachIds(coachIds);
+    const isStudentViewer = isStudentViewerRole;
+    const notificationFlowerMap = isStudentViewer
+      ? await queryTrainingReportNotificationFlowerMap(
+        viewerContextForFlower.studentIds,
+        [],
+        {
+          minCreatedAtTs: studentSinceTs > 0 ? studentSinceTs : 0,
+          idOnly: true,
+        }
+      )
+      : {};
+    const mappedReports = list
+      .filter((item) => {
+        if (!isStudentViewer || !(studentSinceTs > 0)) {
+          return true;
+        }
+        const reportTs = getDateTimestamp(item && (item.createdAt || item.updatedAt));
+        return !(reportTs > 0 && reportTs < studentSinceTs);
+      })
+      .filter((item) => String(item && item.status ? item.status : "").trim() === "published")
+      .map((item) => mapTrainingReport(item, {
         includeContent: false,
         includeFlowerList: false,
-        viewerStudentId: userId,
-      })),
+        viewerStudentIds: viewerContextForFlower.studentIds,
+        viewerStudentOpenIds: viewerContextForFlower.studentOpenIds,
+        viewerStudentPhones: viewerContextForFlower.studentPhones,
+        viewerStudentNames: viewerContextForFlower.studentNames,
+        viewerMatchByStudentIdOnly: !!viewerContextForFlower.idOnly,
+      }))
+      .map((item) => {
+        const reportId = String(item && item.id ? item.id : "").trim();
+        const fallbackFlower = normalizeFlowerCount(notificationFlowerMap[reportId]);
+        if (fallbackFlower > 0 && normalizeFlowerCount(item.studentFlowerCount) <= 0) {
+          return {
+            ...item,
+            studentFlowerCount: fallbackFlower,
+          };
+        }
+        return item;
+      });
+    return {
+      success: true,
+      reports: mappedReports,
     };
   } catch (e) {
     return {
@@ -3397,14 +7023,37 @@ const getTrainingReportDetail = async (event) => {
     if (!report) {
       return { success: false, message: "report_not_found" };
     }
+    const safeReport = stripTrainingReportDurationFields(report);
 
     const role = normalizeRole(user.role);
-    const reportCoachId = String(report.coachId || "").trim();
-    const reportCoachOwnerId = String(report.coachOwnerId || "").trim();
-    const reportCoachOpenId = String(report.coachOpenId || "").trim();
+    const reportCoachId = String(safeReport.coachId || "").trim();
+    const reportCoachOwnerId = String(safeReport.coachOwnerId || "").trim();
+    const reportCoachOpenId = String(safeReport.coachOpenId || "").trim();
     const userId = String(user._id || "").trim();
-    const userCoachId = String(user.coachId || "").trim();
-    const userOpenId = String(user.openid || "").trim();
+    const userOpenId = String(user.openid || user._openid || "").trim();
+    const needStudentContext = role === "student" || role === "user";
+    const studentContext = needStudentContext
+      ? await resolveStudentViewContext(user, {
+        ...(event && typeof event === "object" ? event : {}),
+        strictIdentity: false,
+      })
+      : {
+        studentIds: [],
+        studentOpenIds: [],
+        studentPhones: [],
+        studentNames: [],
+        coachIds: [],
+      };
+    const studentContextForFlower = needStudentContext
+      ? {
+        studentIds: studentContext.studentIds,
+        studentOpenIds: studentContext.studentOpenIds,
+        studentPhones: studentContext.studentPhones,
+        studentNames: studentContext.studentNames,
+        coachIds: studentContext.coachIds,
+        idOnly: false,
+      }
+      : studentContext;
 
     const canRead = role === "admin"
       || (role === "coach" && (
@@ -3412,24 +7061,30 @@ const getTrainingReportDetail = async (event) => {
         || (userId && reportCoachOwnerId && userId === reportCoachOwnerId)
         || (userOpenId && reportCoachOpenId && userOpenId === reportCoachOpenId)
       ))
-      || ((role === "student" || role === "user") && (
-        (userCoachId && reportCoachId && userCoachId === reportCoachId)
-        || (userCoachId && reportCoachOwnerId && userCoachId === reportCoachOwnerId)
+      || ((role === "student" || role === "user") && hasReportCoachPermissionForStudent(
+        studentContext.coachIds,
+        reportCoachId,
+        reportCoachOwnerId
       ));
 
     if (!canRead) {
       return { success: false, message: "permission_denied" };
     }
+    await cleanupTrainingReportDurationFields(reportId, report);
 
     const options = {
       includeContent: true,
       includeFlowerList: role === "coach" || role === "admin",
-      viewerStudentId: role === "student" || role === "user" ? userId : "",
+      viewerStudentIds: studentContextForFlower.studentIds,
+      viewerStudentOpenIds: studentContextForFlower.studentOpenIds,
+      viewerStudentPhones: studentContextForFlower.studentPhones,
+      viewerStudentNames: studentContextForFlower.studentNames,
+      viewerMatchByStudentIdOnly: !!studentContextForFlower.idOnly,
     };
 
     return {
       success: true,
-      report: mapTrainingReport(report, options),
+      report: mapTrainingReport(safeReport, options),
     };
   } catch (e) {
     return {
@@ -3440,40 +7095,74 @@ const getTrainingReportDetail = async (event) => {
   }
 };
 
-const getStudentFlowerSummary = async () => {
+const getStudentFlowerSummary = async (event) => {
   try {
-    const { user } = await resolveCurrentUser({});
+    const { user } = await resolveCurrentUser(event);
     if (!user || !user._id) {
       return { success: false, message: "user_not_found", totalFlowerCount: 0 };
     }
 
     const role = normalizeRole(user.role);
-    if (role !== "student" && role !== "user") {
+    const forceStudentView = !!(event && (event.forceStudentView || event.forceStudent));
+    if (!forceStudentView && role !== "student" && role !== "user") {
       return { success: false, message: "permission_denied", totalFlowerCount: 0 };
     }
 
-    const coachId = String(user.coachId || "").trim();
-    const userId = String(user._id || "").trim();
-    if (!coachId || !userId) {
-      return { success: true, totalFlowerCount: 0 };
-    }
-
-    const list = await queryTrainingReports({
-      coachId,
-      status: "published",
+    const studentContext = await resolveStudentViewContext(user, {
+      ...(event && typeof event === "object" ? event : {}),
+      strictIdentity: false,
     });
-    const totalFlowerCount = Math.round(list.reduce((sum, item) => {
-      const mapped = mapTrainingReport(item, {
-        includeContent: false,
-        includeFlowerList: false,
-        viewerStudentId: userId,
+    const studentContextForFlower = {
+      studentIds: studentContext.studentIds,
+      studentOpenIds: studentContext.studentOpenIds,
+      studentPhones: studentContext.studentPhones,
+      studentNames: studentContext.studentNames,
+      coachIds: studentContext.coachIds,
+      idOnly: false,
+    };
+    const studentSinceTs = getDateTimestamp(
+      user && (user.studentSince || user.roleUpdatedAt || user.createdAt)
+    );
+    const coachIds = studentContextForFlower.coachIds;
+    let reportTotal = 0;
+    if (coachIds.length) {
+      const list = await queryTrainingReportsByCoachIds(coachIds);
+      reportTotal = sumViewerFlowersFromReports(list, studentContextForFlower, {
+        minCreatedAtTs: studentSinceTs > 0 ? studentSinceTs : 0,
       });
-      return sum + normalizeFlowerCount(mapped.studentFlowerCount);
-    }, 0) * 10) / 10;
+    }
+    if (reportTotal <= 0) {
+      const fallbackList = await queryTrainingReports({ status: "published" });
+      reportTotal = Math.max(reportTotal, sumViewerFlowersFromReports(fallbackList, studentContextForFlower, {
+        minCreatedAtTs: studentSinceTs > 0 ? studentSinceTs : 0,
+      }));
+    }
+    const notificationTotal = await sumViewerFlowersFromNotifications(
+      studentContextForFlower.studentIds,
+      studentContextForFlower.studentOpenIds,
+      {
+        minCreatedAtTs: studentSinceTs > 0 ? studentSinceTs : 0,
+        idOnly: false,
+      }
+    );
+    const canonicalTotal = reportTotal > 0 ? reportTotal : notificationTotal;
+    const totalFlowerCount = Math.round(canonicalTotal * 10) / 10;
 
     return {
       success: true,
       totalFlowerCount,
+      debug: {
+        version: FLOWER_LOGIC_VERSION,
+        reportTotal,
+        notificationTotal,
+        canonicalTotal,
+        coachIds: studentContextForFlower.coachIds,
+        studentIds: studentContextForFlower.studentIds,
+        studentOpenIds: studentContextForFlower.studentOpenIds,
+        studentPhones: studentContextForFlower.studentPhones,
+        studentSinceTs: studentSinceTs > 0 ? studentSinceTs : 0,
+        idOnlyMode: true,
+      },
     };
   } catch (e) {
     return {
@@ -3503,6 +7192,10 @@ exports.main = async (event) => {
       return await deleteRecord(event);
     case "createCommunityPost":
       return await createCommunityPost(event);
+    case "listCommunityPosts":
+      return await listCommunityPosts(event);
+    case "toggleCommunityFollowAuthor":
+      return await toggleCommunityFollowAuthor(event);
     case "addCommunityComment":
       return await addCommunityComment(event);
     case "moderateCommunityPost":
@@ -3519,14 +7212,36 @@ exports.main = async (event) => {
       return await markAllNotificationsRead(event);
     case "getNotificationUnreadCount":
       return await getNotificationUnreadCount(event);
+    case "getSubscribeTemplateConfig":
+      return await getSubscribeTemplateConfig(event);
+    case "loginByPhonePassword":
+      return await loginByPhonePassword(event);
+    case "changeMyPassword":
+      return await changeMyPassword(event);
+    case "resetMyPassword":
+      return await resetMyPassword(event);
+    case "resetPasswordByPhone":
+      return await resetPasswordByPhone(event);
+    case "updateMyProfile":
+      return await updateMyProfile(event);
     case "bindUserPhone":
       return await bindUserPhone(event);
+    case "backfillMyUserFields":
+      return await backfillMyUserFields(event);
     case "assignStudentToCoach":
       return await assignStudentToCoach(event);
+    case "listCoachAdminAccessUsers":
+      return await listCoachAdminAccessUsers(event);
+    case "setCoachAdminAccess":
+      return await setCoachAdminAccess(event);
+    case "adminSetUserRoleByPhone":
+      return await adminSetUserRoleByPhone(event);
     case "setStudentLessonQuota":
       return await setStudentLessonQuota(event);
     case "publishTrainingReport":
       return await publishTrainingReport(event);
+    case "listCoachSharedStudents":
+      return await listCoachSharedStudents(event);
     case "listCoachReportStudents":
       return await listCoachReportStudents(event);
     case "listCoachTrainingReports":
@@ -3553,6 +7268,8 @@ exports.main = async (event) => {
       return await cancelScheduleBooking(event);
     case "cancelScheduleSlot":
       return await cancelScheduleSlot(event);
+    case "cleanupDuplicateScheduleSlots":
+      return await cleanupDuplicateScheduleSlots(event);
     default:
       return {
         success: false,
@@ -3560,6 +7277,7 @@ exports.main = async (event) => {
       };
   }
 };
+
 
 
 

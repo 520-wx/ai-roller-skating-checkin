@@ -2,6 +2,13 @@
 const USER_COLLECTION = 'users';
 const MAX_COMMENT_IMAGE_COUNT = 9;
 const DEFAULT_VISIBLE_REPLY_COUNT = 2;
+const MAX_DETAIL_COMMENT_COUNT = 30;
+const MAX_DETAIL_REPLY_COUNT = 8;
+const MAX_DETAIL_MEDIA_PER_ITEM = 4;
+const MEDIA_RESOLVE_BATCH_SIZE = 4;
+const POST_CARD_MEASURE_DELAY = 180;
+const { pickRandomAvatar, resolveAvatarSeed } = require('../../../../utils/avatar');
+const { FEATURE_GATES } = require('../../../../utils/feature-gates');
 
 Page({
   data: {
@@ -22,7 +29,12 @@ Page({
     replyingToName: '',
     replyExpandedMap: {},
     canSubmitComment: false,
-    submittingComment: false
+    submittingComment: false,
+    aiAnalysis: null,
+    aiAnalysisLoading: false,
+    aiAnalysisError: '',
+    aiAnalysisVideoKey: '',
+    aiAnalysisExpanded: false
   },
 
   onLoad(options) {
@@ -39,6 +51,7 @@ Page({
     } catch (e) {
       windowHeightPx = 0;
     }
+    this._pageUnloaded = false;
     this._mediaLocalCache = {};
     this.setData({ postId, windowHeightPx });
     this.loadPostDetail(postId, false, true);
@@ -48,11 +61,24 @@ Page({
     this.loadPostDetail(this.data.postId, true, false);
   },
 
+  onUnload() {
+    this._pageUnloaded = true;
+    if (this._postCardMeasureTimer) {
+      clearTimeout(this._postCardMeasureTimer);
+      this._postCardMeasureTimer = null;
+    }
+    if (this._postCardMeasureQueueTimer) {
+      clearTimeout(this._postCardMeasureQueueTimer);
+      this._postCardMeasureQueueTimer = null;
+    }
+  },
+
   loadPostDetail(postId, isPullDown, shouldTrackView) {
     this.setData({ loading: true, loadError: '' });
 
     if (!wx.cloud || !postId) {
       this.loadLocalPost(postId);
+      this.clearAutoAiAnalyzeState();
       this.initLikeState(postId);
       this.refreshPostCardHeight();
       this.setData({ loading: false });
@@ -95,11 +121,12 @@ Page({
           });
       })
       .catch((error) => {
-        console.error('加载帖子详情失败:', error);
+        console.error('load post detail failed:', error);
         this.loadLocalPost(postId);
         this.setData({
-          loadError: '加载失败，已显示本地内容'
+          loadError: 'Load post failed, please retry later'
         });
+        this.clearAutoAiAnalyzeState();
         this.refreshPostCardHeight();
       })
       .finally(() => {
@@ -168,18 +195,29 @@ Page({
     if (raw.startsWith('cloud://')) {
       return raw;
     }
+    const legacy = this.parseLegacyTcbUrl(raw);
     const candidates = this.buildCloudFileIdCandidates(raw);
-    return candidates.length ? candidates[0] : raw;
+    if (!candidates.length) {
+      return legacy ? '' : raw;
+    }
+    const first = String(candidates[0] || '').trim();
+    if (/\.tcb\.qcloud\./i.test(first)) {
+      return '';
+    }
+    return first;
   },
 
   parseLegacyTcbUrl(value) {
     const raw = String(value || '').trim();
-    const match = raw.match(/^https?:\/\/([^/]+)\.tcb\.qcloud\.la\/(.+)$/i);
+    const match = raw.match(/^https?:\/\/([^/]+)\.tcb\.qcloud\.(?:la|com)\/(.+)$/i);
     if (!match) {
       return null;
     }
     const bucket = String(match[1] || '').trim();
-    const filePath = String(match[2] || '').replace(/^\/+/, '').trim();
+    const filePath = String(match[2] || '')
+      .replace(/^\/+/, '')
+      .replace(/[?#].*$/, '')
+      .trim();
     if (!bucket || !filePath) {
       return null;
     }
@@ -206,8 +244,14 @@ Page({
     const envFromBucket = envFromBucketMatch && envFromBucketMatch[1]
       ? String(envFromBucketMatch[1]).trim()
       : '';
-    const env = envFromApp || envFromBucket;
-    if (!env) {
+    const envCandidates = [];
+    if (envFromApp) {
+      envCandidates.push(envFromApp);
+    }
+    if (envFromBucket && !envCandidates.includes(envFromBucket)) {
+      envCandidates.push(envFromBucket);
+    }
+    if (!envCandidates.length) {
       return [];
     }
 
@@ -221,13 +265,39 @@ Page({
     }
 
     const unique = [];
-    bucketCandidates.forEach((bucket) => {
-      const item = `cloud://${env}.${bucket}/${legacy.filePath}`;
-      if (!unique.includes(item)) {
-        unique.push(item);
-      }
+    envCandidates.forEach((env) => {
+      bucketCandidates.forEach((bucket) => {
+        const item = `cloud://${env}.${bucket}/${legacy.filePath}`;
+        if (!unique.includes(item)) {
+          unique.push(item);
+        }
+      });
     });
     return unique;
+  },
+
+  resolveAnalyzeCloudFileId(value) {
+    const raw = String(value || '').trim();
+    if (!raw) {
+      return '';
+    }
+    const candidates = this.buildCloudFileIdCandidates(raw);
+    if (!candidates.length) {
+      return '';
+    }
+    const cloudCandidate = candidates.find((item) => String(item || '').trim().startsWith('cloud://'));
+    return cloudCandidate ? String(cloudCandidate || '').trim() : '';
+  },
+
+  isLocalVideoPath(path) {
+    const raw = String(path || '').trim().toLowerCase();
+    if (!raw) {
+      return false;
+    }
+    return raw.startsWith('wxfile://')
+      || raw.startsWith('file://')
+      || raw.startsWith('/')
+      || /^[a-z]:\\/.test(raw);
   },
 
   resolveMediaRef(value) {
@@ -242,6 +312,51 @@ Page({
 
     const isLegacyTcb = !!this.parseLegacyTcbUrl(raw);
     const cache = this._mediaLocalCache || {};
+    const isBlockedLegacyMediaUrl = (url) => /\.tcb\.qcloud\./i.test(String(url || '').trim());
+    const useHttpUrl = (url) => {
+      const safeUrl = String(url || '').trim();
+      if (!safeUrl) {
+        return Promise.resolve('');
+      }
+      if (isBlockedLegacyMediaUrl(safeUrl)) {
+        return Promise.reject(new Error('legacy_tcb_proxy_blocked'));
+      }
+      // Use temp URL directly to avoid heavy local downloads on detail page.
+      return Promise.resolve(safeUrl);
+    };
+    const resolveByTempUrl = (fileID) => {
+      if (!wx.cloud || typeof wx.cloud.getTempFileURL !== 'function') {
+        return Promise.reject(new Error('get_temp_url_not_supported'));
+      }
+      return wx.cloud.getTempFileURL({ fileList: [fileID] })
+        .then((res) => {
+          const list = res && Array.isArray(res.fileList) ? res.fileList : [];
+          const first = list[0] || {};
+          const tempUrl = String(first.tempFileURL || first.tempFileUrl || '').trim();
+          if (!tempUrl) {
+            throw new Error('temp_url_empty');
+          }
+          return useHttpUrl(tempUrl).catch(() => {
+            if (isBlockedLegacyMediaUrl(tempUrl)) {
+              throw new Error('legacy_tcb_proxy_blocked');
+            }
+            return tempUrl;
+          });
+        });
+    };
+    const downloadByCloudFile = (fileID) => {
+      if (!wx.cloud || typeof wx.cloud.downloadFile !== 'function') {
+        return Promise.reject(new Error('download_cloud_not_supported'));
+      }
+      return wx.cloud.downloadFile({ fileID })
+        .then((res) => {
+          const localPath = String(res && res.tempFilePath ? res.tempFilePath : '').trim();
+          if (!localPath) {
+            throw new Error('download_empty_path');
+          }
+          return localPath;
+        });
+    };
     const tryCandidate = (index) => {
       if (index >= candidates.length) {
         return Promise.resolve('');
@@ -255,18 +370,28 @@ Page({
         return Promise.resolve(cache[candidate]);
       }
       if (!candidate.startsWith('cloud://') || !wx.cloud) {
+        if (/\.tcb\.qcloud\./i.test(candidate)) {
+          return tryCandidate(index + 1);
+        }
+        if (/^https?:\/\//i.test(candidate)) {
+          return useHttpUrl(candidate)
+            .then((localPath) => localPath || candidate)
+            .catch(() => (isLegacyTcb ? tryCandidate(index + 1) : candidate));
+        }
         return isLegacyTcb ? tryCandidate(index + 1) : Promise.resolve(candidate);
       }
 
-      return wx.cloud.downloadFile({ fileID: candidate })
+      return resolveByTempUrl(candidate)
+        .catch(() => downloadByCloudFile(candidate))
         .then((res) => {
           const localPath = String(res && res.tempFilePath ? res.tempFilePath : '').trim();
-          if (!localPath) {
+          const mediaPath = localPath || String(res || '').trim();
+          if (!mediaPath) {
             throw new Error('download_empty_path');
           }
-          cache[candidate] = localPath;
+          cache[candidate] = mediaPath;
           this._mediaLocalCache = cache;
-          return localPath;
+          return mediaPath;
         })
         .catch(() => tryCandidate(index + 1));
     };
@@ -283,8 +408,36 @@ Page({
     if (!source.length) {
       return Promise.resolve([]);
     }
-    return Promise.all(source.map((item) => this.resolveMediaRef(item)))
-      .then((urls) => urls.filter((item) => String(item || '').trim()));
+    return this.mapInBatches(
+      source,
+      (item) => this.resolveMediaRef(item).catch(() => ''),
+      MEDIA_RESOLVE_BATCH_SIZE
+    ).then((urls) => urls.filter((item) => String(item || '').trim()));
+  },
+
+  mapInBatches(source, mapper, batchSize) {
+    const list = Array.isArray(source) ? source : [];
+    if (!list.length) {
+      return Promise.resolve([]);
+    }
+    const size = Math.max(1, Number(batchSize) || 1);
+    const result = [];
+    let cursor = 0;
+
+    const runNext = () => {
+      if (cursor >= list.length) {
+        return Promise.resolve(result);
+      }
+      const batch = list.slice(cursor, cursor + size);
+      cursor += size;
+      return Promise.all(batch.map((item) => mapper(item).catch(() => item)))
+        .then((mapped) => {
+          result.push(...mapped);
+          return runNext();
+        });
+    };
+
+    return runNext();
   },
 
   resolveCommentMedia(comment) {
@@ -293,15 +446,44 @@ Page({
 
     return Promise.all([
       this.resolveMediaList(safeComment.images),
-      Promise.all(replies.map((reply) => this.resolveMediaList(reply && reply.images).then((replyImages) => ({
-        ...(reply || {}),
-        images: replyImages
-      }))))
+      this.mapInBatches(
+        replies,
+        (reply) => this.resolveMediaList(reply && reply.images).then((replyImages) => ({
+          ...(reply || {}),
+          images: replyImages
+        })),
+        MEDIA_RESOLVE_BATCH_SIZE
+      )
     ]).then(([images, nextReplies]) => ({
       ...safeComment,
       images,
       replies: nextReplies
     }));
+  },
+
+  resolveCommentMediaBatch(comments) {
+    const source = Array.isArray(comments) ? comments : [];
+    if (!source.length) {
+      return Promise.resolve([]);
+    }
+    const batchSize = 6;
+    const result = [];
+    let cursor = 0;
+
+    const runNext = () => {
+      if (cursor >= source.length) {
+        return Promise.resolve(result);
+      }
+      const batch = source.slice(cursor, cursor + batchSize);
+      cursor += batchSize;
+      return Promise.all(batch.map((comment) => this.resolveCommentMedia(comment).catch(() => comment)))
+        .then((items) => {
+          result.push(...items);
+          return runNext();
+        });
+    };
+
+    return runNext();
   },
 
   resolveNormalizedMedia(normalized) {
@@ -312,7 +494,7 @@ Page({
     return Promise.all([
       this.resolveMediaList(post.images),
       this.resolveVideoMedia(post.video),
-      Promise.all(comments.map((comment) => this.resolveCommentMedia(comment)))
+      this.resolveCommentMediaBatch(comments)
     ]).then(([postImages, postVideo, nextComments]) => ({
       post: {
         ...post,
@@ -334,7 +516,7 @@ Page({
     if (typeof rawVideo === 'string') {
       return {
         fileID: rawVideo,
-        src: rawVideo
+        src: ''
       };
     }
     if (typeof rawVideo === 'object') {
@@ -344,7 +526,7 @@ Page({
       }
       return {
         fileID,
-        src: fileID,
+        src: '',
         duration: rawVideo.duration || 0,
         size: rawVideo.size || 0,
         width: rawVideo.width || 0,
@@ -370,23 +552,24 @@ Page({
       return Promise.resolve(null);
     }
 
-    const tryCandidate = (index) => {
-      if (index >= candidates.length) {
-        return Promise.resolve(null);
+    const isBlockedLegacyMediaUrl = (url) => /\.tcb\.qcloud\./i.test(String(url || '').trim());
+    const useHttpUrl = (url) => {
+      const safeUrl = String(url || '').trim();
+      if (!safeUrl) {
+        return Promise.resolve('');
       }
-      const candidate = String(candidates[index] || '').trim();
-      if (!candidate) {
-        return tryCandidate(index + 1);
+      if (isBlockedLegacyMediaUrl(safeUrl)) {
+        return Promise.reject(new Error('legacy_tcb_proxy_blocked'));
       }
-      if (!candidate.startsWith('cloud://') || !wx.cloud) {
-        return Promise.resolve({
-          ...safeVideo,
-          fileID: candidate,
-          src: candidate
-        });
+      // Use temp URL directly to avoid blocking JS thread with downloadFile.
+      return Promise.resolve(safeUrl);
+    };
+    const resolveByTempUrl = (fileID) => {
+      if (!wx.cloud || typeof wx.cloud.getTempFileURL !== 'function') {
+        return Promise.reject(new Error('video_temp_url_not_supported'));
       }
       return wx.cloud.getTempFileURL({
-        fileList: [candidate]
+        fileList: [fileID]
       })
         .then((res) => {
           const list = res && Array.isArray(res.fileList) ? res.fileList : [];
@@ -395,12 +578,66 @@ Page({
           if (!tempUrl) {
             throw new Error('video_temp_url_empty');
           }
+          return useHttpUrl(tempUrl).then((src) => ({
+            ...safeVideo,
+            fileID,
+            src: String(src || tempUrl).trim()
+          }));
+        });
+    };
+    const downloadByCloudFile = (fileID) => {
+      if (!wx.cloud || typeof wx.cloud.downloadFile !== 'function') {
+        return Promise.reject(new Error('download_not_supported'));
+      }
+      return wx.cloud.downloadFile({ fileID })
+        .then((res) => {
+          const localPath = String(res && res.tempFilePath ? res.tempFilePath : '').trim();
+          if (!localPath) {
+            throw new Error('video_download_empty_path');
+          }
           return {
             ...safeVideo,
-            fileID: candidate,
-            src: tempUrl
+            fileID,
+            src: localPath
           };
-        })
+        });
+    };
+    const tryCandidate = (index) => {
+      if (index >= candidates.length) {
+        return Promise.resolve(null);
+      }
+      const candidate = String(candidates[index] || '').trim();
+      if (!candidate) {
+        return tryCandidate(index + 1);
+      }
+      if (!candidate.startsWith('cloud://')) {
+        if (/\.tcb\.qcloud\./i.test(candidate)) {
+          return tryCandidate(index + 1);
+        }
+        if (/^https?:\/\//i.test(candidate)) {
+          return useHttpUrl(candidate)
+            .then((localPath) => ({
+              ...safeVideo,
+              fileID: candidate,
+              src: String(localPath || candidate).trim()
+            }))
+            .catch(() => ({
+              ...safeVideo,
+              fileID: candidate,
+              src: candidate
+            }));
+        }
+        return Promise.resolve({
+          ...safeVideo,
+          fileID: candidate,
+          src: candidate
+        });
+      }
+      if (!wx.cloud) {
+        return tryCandidate(index + 1);
+      }
+      return resolveByTempUrl(candidate)
+        .catch(() => downloadByCloudFile(candidate))
         .catch(() => tryCandidate(index + 1));
     };
 
@@ -419,13 +656,13 @@ Page({
 
   normalizeReply(item, index, parentComment) {
     const safeItem = item || {};
-    const authorName = this.resolveAuthorName(safeItem.author, safeItem.authorName || '鍖垮悕鐢ㄦ埛');
+    const authorName = this.resolveAuthorName(safeItem.author, safeItem.authorName || 'Anonymous');
     const replyTo = safeItem.replyTo && typeof safeItem.replyTo === 'object' ? safeItem.replyTo : {};
     const replyToName = String(
       replyTo.name
       || safeItem.replyToName
       || (parentComment && parentComment.author)
-      || '鐢ㄦ埛'
+      || 'Anonymous'
     );
 
     return {
@@ -437,14 +674,15 @@ Page({
       replyToName,
       time: this.formatTime(safeItem.createdAt || safeItem.time),
       content: safeItem.content || '',
-      images: this.normalizeImageList(safeItem)
+      images: this.normalizeImageList(safeItem).slice(0, MAX_DETAIL_MEDIA_PER_ITEM)
     };
   },
 
   normalizeComment(item, index) {
     const safeItem = item || {};
-    const authorName = this.resolveAuthorName(safeItem.author, safeItem.authorName || '鍖垮悕鐢ㄦ埛');
+    const authorName = this.resolveAuthorName(safeItem.author, safeItem.authorName || 'Anonymous');
     const rawReplies = Array.isArray(safeItem.replies) ? safeItem.replies : [];
+    const limitedReplies = rawReplies.slice(0, MAX_DETAIL_REPLY_COUNT);
     const baseComment = {
       id: safeItem.id || safeItem._id || `comment_${index + 1}`,
       author: authorName,
@@ -452,11 +690,11 @@ Page({
       authorOpenId: safeItem.authorOpenId || '',
       time: this.formatTime(safeItem.createdAt || safeItem.time),
       content: safeItem.content || '',
-      images: this.normalizeImageList(safeItem),
+      images: this.normalizeImageList(safeItem).slice(0, MAX_DETAIL_MEDIA_PER_ITEM),
       replies: []
     };
 
-    baseComment.replies = rawReplies.map((reply, replyIndex) => this.normalizeReply(reply, replyIndex, baseComment));
+    baseComment.replies = limitedReplies.map((reply, replyIndex) => this.normalizeReply(reply, replyIndex, baseComment));
     return baseComment;
   },
 
@@ -511,31 +749,550 @@ Page({
     const role = String(safeDoc.authorRole || '').toLowerCase();
     const isAdminPost = source === 'admin' || role === 'admin';
     const authorName = isAdminPost
-      ? '管理员'
-      : (author.name || safeDoc.authorName || '匿名用户');
+      ? 'Admin'
+      : (author.name || safeDoc.authorName || 'Anonymous');
+    const authorAvatar = this.normalizeAvatarUrl(author.avatarUrl)
+      || this.normalizeAvatarUrl(safeDoc.authorAvatarUrl)
+      || pickRandomAvatar(resolveAvatarSeed({
+        _id: safeDoc.authorId || safeDoc.authorUserId || '',
+        id: safeDoc._id || safeDoc.id || '',
+        openid: safeDoc.authorOpenid || '',
+        phone: safeDoc.authorPhone || '',
+        name: authorName
+      }, (authorName + '_' + String(safeDoc._id || safeDoc.id || ''))));
     const rawComments = Array.isArray(safeDoc.commentList)
       ? safeDoc.commentList
       : (Array.isArray(safeDoc.comments) ? safeDoc.comments : []);
+    const limitedComments = rawComments.slice(0, MAX_DETAIL_COMMENT_COUNT);
 
     return {
       post: {
         id: safeDoc._id || safeDoc.id || '',
-        title: safeDoc.title || '未命名帖子',
+        title: safeDoc.title || '\u672a\u547d\u540d\u5e16\u5b50',
         content: safeDoc.content || '',
         author: {
           name: authorName,
-          avatarUrl: this.normalizeAvatarUrl(author.avatarUrl) || this.normalizeAvatarUrl(safeDoc.authorAvatarUrl)
+          avatarUrl: authorAvatar
         },
+        authorRoleText: isAdminPost ? '官方' : '学员',
         time: this.formatTime(safeDoc.createdAt || safeDoc.time || safeDoc.createdTime),
         likes: safeDoc.likes || safeDoc.likeCount || 0,
         comments: this.getCommentCount(safeDoc),
         views: safeDoc.views || safeDoc.viewCount || 0,
-        tag: isAdminPost ? '通知' : (safeDoc.tag || '未分类'),
-        images: this.normalizeImageList(safeDoc),
-        video: this.normalizeVideo(safeDoc)
+        tag: isAdminPost ? '\u901a\u77e5' : (safeDoc.tag || '\u672a\u5206\u7c7b'),
+        images: this.normalizeImageList(safeDoc).slice(0, MAX_DETAIL_MEDIA_PER_ITEM),
+        video: this.normalizeVideo(safeDoc),
+        durationText: this.formatVideoDuration(safeDoc)
       },
-      comments: rawComments.map((item, index) => this.normalizeComment(item, index))
+      comments: limitedComments.map((item, index) => this.normalizeComment(item, index))
     };
+  },
+
+  formatVideoDuration(post) {
+    const safe = post || {};
+    const rawVideo = safe.video && typeof safe.video === 'object' ? safe.video : {};
+    const duration = Number(rawVideo.duration || safe.videoDuration || safe.duration || 0);
+    if (!(duration > 0)) {
+      return '';
+    }
+    const totalSeconds = Math.max(1, Math.round(duration));
+    const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+    const seconds = String(totalSeconds % 60).padStart(2, '0');
+    return `${minutes}:${seconds}`;
+  },
+
+  clearAutoAiAnalyzeState() {
+    this.setData({
+      aiAnalysis: null,
+      aiAnalysisLoading: false,
+      aiAnalysisError: '',
+      aiAnalysisVideoKey: '',
+      aiAnalysisExpanded: false
+    });
+  },
+
+  toggleAiAnalysisExpanded() {
+    if (!this.data.aiAnalysis && !this.data.aiAnalysisLoading) {
+      return;
+    }
+    this.setData({
+      aiAnalysisExpanded: !this.data.aiAnalysisExpanded
+    });
+  },
+
+  buildAutoAiSummaryByScore(score, weakestMetricName, strongestMetricName) {
+    const safeScore = Number(score) || 0;
+    const weakText = weakestMetricName ? `，当前短板在${weakestMetricName}` : '';
+    const strongText = strongestMetricName ? `，优势项为${strongestMetricName}` : '';
+    if (safeScore >= 85) {
+      return `整体动作表现优秀${strongText}，可逐步提升动作难度。`;
+    }
+    if (safeScore >= 75) {
+      return `整体动作表现良好${weakText}${strongText}，建议继续做针对性细化训练。`;
+    }
+    if (safeScore >= 60) {
+      return `当前已具备基础动作能力${weakText}，建议先补齐薄弱环节再提速。`;
+    }
+    return `当前动作控制仍需加强${weakText}，建议先进行稳定性与重心控制训练。`;
+  },
+
+  buildAutoAiTipsByMetrics(metrics) {
+    const adviceMap = {
+      balance: '重心控制偏弱，建议做单脚滑行与重心转移练习。',
+      stability: '动作稳定性不足，建议降速后做短距离重复滑行。',
+      posture: '姿态控制待提升，注意上身微前倾并保持视线向前。',
+      legDrive: '蹬伸发力不足，建议加强侧向伸展与回收动作。',
+      rhythm: '节奏连贯性不足，建议配合节拍器做连续动作训练。'
+    };
+    const sorted = Array.isArray(metrics) ? metrics.slice().sort((a, b) => (a.score || 0) - (b.score || 0)) : [];
+    const lowItems = sorted.filter((item) => Number(item.score) < 75).slice(0, 2);
+    const tips = lowItems
+      .map((item) => adviceMap[item.key] || `${item.name || '当前维度'}仍有提升空间，建议分解训练。`)
+      .filter(Boolean);
+    if (!tips.length) {
+      return ['动作整体完成度较好，建议维持当前训练频率并逐步增加强度。'];
+    }
+    return tips;
+  },
+
+  normalizeStringList(value, limit) {
+    const maxLen = Number(limit) > 0 ? Number(limit) : 5;
+    return Array.isArray(value)
+      ? value.map((item) => String(item || '').trim()).filter(Boolean).slice(0, maxLen)
+      : [];
+  },
+
+  normalizeAutoPhaseScores(value, metrics) {
+    const phaseFromRaw = Array.isArray(value)
+      ? value
+        .map((item) => ({
+          key: String(item && item.key ? item.key : '').trim(),
+          name: String(item && item.name ? item.name : '').trim(),
+          score: Math.max(0, Math.min(100, Number(item && item.score) || 0)),
+          comment: String(item && item.comment ? item.comment : '').trim()
+        }))
+        .filter((item) => item.name)
+        .slice(0, 3)
+      : [];
+
+    if (phaseFromRaw.length) {
+      return phaseFromRaw;
+    }
+    if (!Array.isArray(metrics) || !metrics.length) {
+      return [];
+    }
+    const scoreMap = {};
+    metrics.forEach((item) => {
+      scoreMap[item.key] = Number(item.score) || 0;
+    });
+    const warmup = Math.round((scoreMap.posture || 65) * 0.45 + (scoreMap.balance || 65) * 0.35 + (scoreMap.rhythm || 65) * 0.2);
+    const execution = Math.round((scoreMap.legDrive || 65) * 0.45 + (scoreMap.stability || 65) * 0.35 + (scoreMap.balance || 65) * 0.2);
+    const recovery = Math.round((scoreMap.stability || 65) * 0.4 + (scoreMap.posture || 65) * 0.35 + (scoreMap.rhythm || 65) * 0.25);
+    return [
+      {
+        key: 'warmup',
+        name: '起势与入动',
+        score: Math.max(0, Math.min(100, warmup)),
+        comment: warmup >= 75 ? '起势较自然，重心转换顺畅。' : '起势阶段偏紧，建议先降速完成动作入动。'
+      },
+      {
+        key: 'execution',
+        name: '主体动作执行',
+        score: Math.max(0, Math.min(100, execution)),
+        comment: execution >= 75 ? '动作执行稳定，连贯性较好。' : '执行阶段有抖动或断节，建议加强分解训练。'
+      },
+      {
+        key: 'recovery',
+        name: '收势与衔接',
+        score: Math.max(0, Math.min(100, recovery)),
+        comment: recovery >= 75 ? '收势平顺，节奏保持良好。' : '收势节奏偏乱，建议慢速回收练习。'
+      }
+    ];
+  },
+
+  normalizeAutoDetailItems(value, limit) {
+    const maxLen = Number(limit) > 0 ? Number(limit) : 3;
+    return Array.isArray(value)
+      ? value
+        .map((item) => ({
+          key: String(item && item.key ? item.key : '').trim(),
+          name: String(item && item.name ? item.name : '').trim(),
+          score: Math.max(0, Math.min(100, Number(item && item.score) || 0)),
+          note: String(item && item.note ? item.note : '').trim()
+        }))
+        .filter((item) => item.name)
+        .slice(0, maxLen)
+      : [];
+  },
+
+  buildAutoStrengthWeaknessByMetrics(metrics) {
+    const sorted = Array.isArray(metrics) ? metrics.slice().sort((a, b) => (b.score || 0) - (a.score || 0)) : [];
+    const strengths = sorted.slice(0, 2).map((item) => ({
+      key: item.key,
+      name: item.name,
+      score: item.score,
+      note: '该维度表现较好，可作为进阶动作训练基础。'
+    }));
+    const weaknesses = sorted.slice(-2).reverse().map((item) => ({
+      key: item.key,
+      name: item.name,
+      score: item.score,
+      note: '建议分解训练该维度，并结合慢速复拍纠正动作细节。'
+    }));
+    return { strengths, weaknesses };
+  },
+
+  buildAutoRiskAlerts(metrics) {
+    const scoreMap = {};
+    (Array.isArray(metrics) ? metrics : []).forEach((item) => {
+      scoreMap[item.key] = Number(item.score) || 0;
+    });
+    const alerts = [];
+    if ((scoreMap.balance || 0) < 62) {
+      alerts.push('重心偏移风险较高，动作中可能出现身体晃动。');
+    }
+    if ((scoreMap.stability || 0) < 62) {
+      alerts.push('稳定性不足，建议暂不提升速度或难度。');
+    }
+    if ((scoreMap.posture || 0) < 60) {
+      alerts.push('姿态控制不足，长时训练可能增加关节负担。');
+    }
+    return alerts.slice(0, 3);
+  },
+
+  buildAutoTrainingPlanByMetrics(metrics) {
+    const scoreMap = {};
+    (Array.isArray(metrics) ? metrics : []).forEach((item) => {
+      scoreMap[item.key] = Number(item.score) || 0;
+    });
+    const weakKey = Object.keys(scoreMap).sort((a, b) => (scoreMap[a] || 0) - (scoreMap[b] || 0))[0] || 'balance';
+    const weakMap = {
+      balance: '重心控制专项',
+      stability: '稳定性专项',
+      posture: '姿态控制专项',
+      legDrive: '蹬伸发力专项',
+      rhythm: '节奏连贯专项'
+    };
+    return [
+      {
+        day: '第1天',
+        focus: '动作基础稳定',
+        duration: '20-25分钟',
+        tasks: [
+          '热身 5 分钟：动态拉伸 + 低速直线滑行',
+          '主练 12 分钟：低速动作分解循环',
+          '收身 5 分钟：下肢拉伸与动作复盘'
+        ]
+      },
+      {
+        day: '第2天',
+        focus: `${weakMap[weakKey] || '薄弱项补强'}`,
+        duration: '25-30分钟',
+        tasks: [
+          '固定机位侧拍，每两组回看一次动作',
+          '每组间歇 45 秒，优先保证动作质量',
+          '做 3 组慢速到中速节奏递进训练'
+        ]
+      },
+      {
+        day: '第3天',
+        focus: '连贯性与实战节奏',
+        duration: '20分钟',
+        tasks: [
+          '配合节拍器进行连续动作训练',
+          '重点观察起势-执行-收势的衔接',
+          '训练后补拍 8-12 秒动作短视频复测'
+        ]
+      }
+    ];
+  },
+
+  normalizeAutoTrainingPlan(value, metrics) {
+    const plan = Array.isArray(value)
+      ? value
+        .map((item) => ({
+          day: String(item && item.day ? item.day : '').trim(),
+          focus: String(item && item.focus ? item.focus : '').trim(),
+          duration: String(item && item.duration ? item.duration : '').trim(),
+          tasks: this.normalizeStringList(item && item.tasks, 5)
+        }))
+        .filter((item) => item.day || item.focus || item.tasks.length)
+        .slice(0, 3)
+      : [];
+    return plan.length ? plan : this.buildAutoTrainingPlanByMetrics(metrics);
+  },
+
+  normalizeAutoVideoQuality(value) {
+    const raw = value && typeof value === 'object' ? value : {};
+    return {
+      score: Math.max(0, Math.min(100, Number(raw.score) || 0)),
+      issues: this.normalizeStringList(raw.issues, 3),
+      recommendation: String(raw.recommendation || '').trim()
+    };
+  },
+
+  isGenericAutoSummary(summary) {
+    const text = String(summary || '').trim().toLowerCase();
+    if (!text) {
+      return true;
+    }
+    return text.includes('动作分析完成')
+      || text.includes('下面是结果分析')
+      || text.includes('analysis complete')
+      || text.includes('result analysis');
+  },
+
+  isPlaceholderAutoAnalysis(raw) {
+    if (!raw) {
+      return false;
+    }
+    let merged = '';
+    try {
+      merged = JSON.stringify(raw);
+    } catch (e) {
+      merged = String(raw || '');
+    }
+    const text = String(merged || '').toLowerCase();
+    return text.includes('keypointmodelservice')
+      || text.includes('upstream_keypoint_url')
+      || text.includes('placeholder')
+      || text.includes('stub')
+      || text.includes('鍗犱綅')
+      || text.includes('璇锋帴鍏ョ湡瀹炲叧閿偣妯″瀷')
+      || text.includes('upstream_not_configured_stub')
+      || text.includes('upstream_failed_fallback_stub');
+  },
+
+  normalizeAutoAiAnalysis(raw) {
+    const safe = raw && typeof raw === 'object' ? raw : null;
+    if (!safe) {
+      return null;
+    }
+
+    const scoreNum = Number(safe.overallScore);
+    if (Number.isNaN(scoreNum)) {
+      return null;
+    }
+
+    const metrics = Array.isArray(safe.metrics)
+      ? safe.metrics
+        .map((item) => ({
+          key: String(item && item.key ? item.key : '').trim(),
+          name: String(item && item.name ? item.name : '').trim(),
+          score: Math.max(0, Math.min(100, Number(item && item.score) || 0))
+        }))
+        .filter((item) => item.name)
+        .slice(0, 5)
+      : [];
+
+    const rawTips = Array.isArray(safe.tips)
+      ? safe.tips.map((item) => String(item || '').trim()).filter(Boolean)
+      : [];
+
+    const tips = rawTips
+      .filter((tip) => {
+        const lower = tip.toLowerCase();
+        return !lower.includes('keypointmodelservice')
+          && !lower.includes('upstream_keypoint_url')
+          && !lower.includes('placeholder')
+          && !tip.includes('缁х画淇濇寔瑙嗛鎷嶆憚瑙掑害绋冲畾')
+          && !tip.includes('鎻愰珮鍏抽敭鐐硅瘑鍒巼');
+      })
+      .slice(0, 3);
+
+    const normalizedScore = Math.max(0, Math.min(100, Math.round(scoreNum)));
+    const sortedMetrics = metrics.slice().sort((a, b) => (a.score || 0) - (b.score || 0));
+    const weakestMetric = sortedMetrics[0] || null;
+    const strongestMetric = sortedMetrics[sortedMetrics.length - 1] || null;
+    const descMetrics = metrics.slice().sort((a, b) => (b.score || 0) - (a.score || 0));
+    const summaryText = String(safe.summary || '').trim();
+    const shouldUseGeneratedSummary = this.isPlaceholderAutoAnalysis(safe)
+      || this.isGenericAutoSummary(summaryText)
+      || !summaryText;
+    const normalizedTips = tips.length ? tips : this.buildAutoAiTipsByMetrics(metrics);
+    const detailFromMetrics = this.buildAutoStrengthWeaknessByMetrics(metrics);
+    const strengths = this.normalizeAutoDetailItems(safe.strengths, 2);
+    const weaknesses = this.normalizeAutoDetailItems(safe.weaknesses, 2);
+    const phaseScores = this.normalizeAutoPhaseScores(safe.phaseScores, metrics);
+    const riskAlerts = this.normalizeStringList(safe.riskAlerts, 3);
+    const trainingPlan = this.normalizeAutoTrainingPlan(safe.trainingPlan, metrics);
+    const videoQuality = this.normalizeAutoVideoQuality(safe.videoQuality);
+    const scoreLevelText = normalizedScore >= 85
+      ? '优秀'
+      : (normalizedScore >= 75 ? '良好' : (normalizedScore >= 60 ? '达标' : '待提升'));
+    const scoreLevelClass = normalizedScore >= 85
+      ? 'excellent'
+      : (normalizedScore >= 75 ? 'good' : (normalizedScore >= 60 ? 'pass' : 'improve'));
+
+    return {
+      overallScore: normalizedScore,
+      summary: shouldUseGeneratedSummary
+        ? this.buildAutoAiSummaryByScore(
+          normalizedScore,
+          weakestMetric && weakestMetric.name ? weakestMetric.name : '',
+          strongestMetric && strongestMetric.name ? strongestMetric.name : ''
+        )
+        : summaryText,
+      tips: normalizedTips,
+      metrics: descMetrics,
+      phaseScores,
+      strengths: strengths.length ? strengths : detailFromMetrics.strengths,
+      weaknesses: weaknesses.length ? weaknesses : detailFromMetrics.weaknesses,
+      riskAlerts: riskAlerts.length ? riskAlerts : this.buildAutoRiskAlerts(metrics),
+      trainingPlan,
+      videoQuality,
+      scoreLevelText,
+      scoreLevelClass
+    };
+  },
+
+  getAutoAiActionType(post) {
+    const tagText = String(post && post.tag ? post.tag : '').toLowerCase();
+    const titleText = String(post && post.title ? post.title : '').toLowerCase();
+    const contentText = String(post && post.content ? post.content : '').toLowerCase();
+    const combined = `${tagText}|${titleText}`;
+
+    if (combined.includes('brake') || combined.includes('stop') || combined.includes('刹车')) {
+      return '刹车控制';
+    }
+    if (combined.includes('cross') || combined.includes('交叉')) {
+      return '交叉步';
+    }
+    if (combined.includes('slalom') || combined.includes('蛇形') || combined.includes('绕桩')) {
+      return '蛇形绕桩';
+    }
+    if (combined.includes('single leg') || combined.includes('one foot') || combined.includes('单脚')) {
+      return '单脚滑行';
+    }
+    if (contentText.includes('刹车')) {
+      return '刹车控制';
+    }
+    if (contentText.includes('交叉')) {
+      return '交叉步';
+    }
+    if (contentText.includes('蛇形') || contentText.includes('绕桩')) {
+      return '蛇形绕桩';
+    }
+    if (contentText.includes('单脚')) {
+      return '单脚滑行';
+    }
+    return '基础滑行';
+  },
+
+  getVideoAnalyzeSource(post) {
+    const video = post && post.video && typeof post.video === 'object' ? post.video : null;
+    if (!video) {
+      return '';
+    }
+    const fileID = this.resolveAnalyzeCloudFileId(video.fileID || video.src || '');
+    return fileID || '';
+  },
+
+  getVideoAnalyzeMeta(post) {
+    const video = post && post.video && typeof post.video === 'object' ? post.video : null;
+    if (!video) {
+      return {};
+    }
+    return {
+      duration: Number(video.duration) || 0,
+      size: Number(video.size) || 0,
+      width: Number(video.width) || 0,
+      height: Number(video.height) || 0
+    };
+  },
+
+  startAutoAiAnalyze(post, rawDoc) {
+    const safePost = post && typeof post === 'object' ? post : {};
+    if (!FEATURE_GATES.communityAiActionAnalyzeEnabled) {
+      const hasVideo = !!(safePost.video && typeof safePost.video === 'object');
+      if (hasVideo) {
+        this.setData({
+          aiAnalysis: null,
+          aiAnalysisLoading: false,
+          aiAnalysisError: FEATURE_GATES.communityAiActionAnalyzeLockMessage || '社区AI动作分析暂未开放',
+          aiAnalysisVideoKey: '',
+          aiAnalysisExpanded: false
+        });
+        this.refreshPostCardHeight();
+      } else {
+        this.clearAutoAiAnalyzeState();
+      }
+      return;
+    }
+    const source = this.getVideoAnalyzeSource(safePost);
+    if (!source) {
+      const hasVideo = !!(safePost.video && typeof safePost.video === 'object');
+      if (hasVideo) {
+        this.setData({
+          aiAnalysis: null,
+          aiAnalysisLoading: false,
+          aiAnalysisError: '视频源无效，暂时无法分析，请稍后重试。',
+          aiAnalysisVideoKey: ''
+        });
+        this.refreshPostCardHeight();
+      } else {
+        this.clearAutoAiAnalyzeState();
+      }
+      return;
+    }
+
+    const nextKey = `${safePost.id || this.data.postId || ''}|${source}`;
+    const cachedRaw = rawDoc && (
+      rawDoc.aiAnalysis
+      || rawDoc.actionAnalysis
+      || rawDoc.videoAnalysis
+    );
+    const hasPlaceholderCache = this.isPlaceholderAutoAnalysis(cachedRaw);
+    const cachedFromDoc = this.normalizeAutoAiAnalysis(cachedRaw);
+    const hasGenericCache = !!(cachedFromDoc && this.isGenericAutoSummary(cachedFromDoc.summary));
+    const shouldForceRefresh = hasPlaceholderCache || hasGenericCache || !cachedFromDoc;
+
+    if (cachedFromDoc) {
+      this.setData({
+        aiAnalysis: cachedFromDoc,
+        aiAnalysisLoading: false,
+        aiAnalysisError: '',
+        aiAnalysisVideoKey: nextKey,
+        aiAnalysisExpanded: false
+      });
+      this.refreshPostCardHeight();
+      if (!shouldForceRefresh) {
+        return;
+      }
+    }
+
+    if (this.data.aiAnalysisVideoKey === nextKey && this.data.aiAnalysis && !shouldForceRefresh) {
+      return;
+    }
+
+    if (!wx.cloud) {
+      this.setData({
+        aiAnalysis: cachedFromDoc || null,
+        aiAnalysisLoading: false,
+        aiAnalysisError: '当前基础库不支持云能力，无法完成动作分析。',
+        aiAnalysisVideoKey: nextKey,
+        aiAnalysisExpanded: false
+      });
+      this.refreshPostCardHeight();
+      return;
+    }
+
+    this.setData({
+      aiAnalysis: cachedFromDoc || this.data.aiAnalysis || null,
+      aiAnalysisLoading: true,
+      aiAnalysisError: '',
+      aiAnalysisVideoKey: nextKey,
+      aiAnalysisExpanded: false
+    });
+    this.refreshPostCardHeight();
+
+    this.setData({
+      aiAnalysis: cachedFromDoc || this.data.aiAnalysis || null,
+      aiAnalysisLoading: false,
+      aiAnalysisError: '视频动作分析已迁移至传感器模式，请使用教练端传感器调试功能。',
+      aiAnalysisExpanded: false
+    });
+    this.refreshPostCardHeight();
   },
 
   formatTime(value) {
@@ -621,10 +1378,9 @@ Page({
         });
       })
       .catch((error) => {
-        console.error('浏览量更新失败:', error);
+        console.error('increase post view failed:', error);
       });
   },
-
   togglePostLike() {
     if (this.data.likeUpdating) {
       return;
@@ -668,10 +1424,7 @@ Page({
         }
 
         const liked = !!result.liked;
-        const likes = typeof result.likes === 'number'
-          ? result.likes
-          : Number(this.data.post.likes || 0);
-
+        const likes = typeof result.likes === 'number' ? result.likes : Number(this.data.post.likes || 0);
         this.setData({
           isLiked: liked,
           post: {
@@ -682,14 +1435,16 @@ Page({
         this.persistLikeState(postId, liked);
       })
       .catch((error) => {
-        console.error('点赞失败:', error);
+        console.error('toggle like failed:', error);
         const errorText = String((error && error.message) || '');
         const isMissingFunction = errorText.includes('FunctionName parameter could not be found')
           || errorText.includes('function not found')
           || errorText.includes('quickstartFunctions');
         const isOldFunction = errorText.includes('function_not_updated');
         wx.showToast({
-          title: isMissingFunction || isOldFunction ? '请先重新部署 quickstartFunctions' : '点赞失败，请稍后重试',
+          title: isMissingFunction || isOldFunction
+            ? 'Please deploy/update cloud function quickstartFunctions'
+            : 'Like failed, retry later',
           icon: 'none'
         });
       })
@@ -721,7 +1476,7 @@ Page({
     if (!wx.cloud) {
       return Promise.resolve({
         name: defaultName,
-        avatarUrl: ''
+        avatarUrl: pickRandomAvatar(resolveAvatarSeed(localUserInfo, defaultName))
       });
     }
 
@@ -733,17 +1488,17 @@ Page({
       .then((res) => {
         const list = res && res.data ? res.data : [];
         if (!list.length) {
-          return { name: defaultName, avatarUrl: '' };
+          return { name: defaultName, avatarUrl: pickRandomAvatar(resolveAvatarSeed({}, defaultName)) };
         }
         const item = list[0] || {};
         return {
           name: item.name || defaultName,
-          avatarUrl: this.normalizeAvatarUrl(item.avatarUrl)
+          avatarUrl: this.normalizeAvatarUrl(item.avatarUrl) || pickRandomAvatar(resolveAvatarSeed(item, item.name || defaultName))
         };
       })
       .catch(() => ({
         name: defaultName,
-        avatarUrl: ''
+        avatarUrl: pickRandomAvatar(resolveAvatarSeed({}, defaultName))
       }));
   },
 
@@ -779,8 +1534,10 @@ Page({
         const selected = res && res.tempFilePaths ? res.tempFilePaths : [];
         this.setData({
           commentImages: current.concat(selected).slice(0, MAX_COMMENT_IMAGE_COUNT)
+        }, () => {
+          this.updateCommentSubmitState();
+          this.refreshPostCardHeight();
         });
-        this.updateCommentSubmitState();
       }
     });
   },
@@ -791,8 +1548,10 @@ Page({
       return;
     }
     const nextImages = (this.data.commentImages || []).filter((_, i) => i !== index);
-    this.setData({ commentImages: nextImages });
-    this.updateCommentSubmitState();
+    this.setData({ commentImages: nextImages }, () => {
+      this.updateCommentSubmitState();
+      this.refreshPostCardHeight();
+    });
   },
 
   previewSelectedCommentImage(e) {
@@ -868,44 +1627,37 @@ Page({
       }
     });
   },
-
-  requestPostVideoFullScreen() {
-    if (typeof wx.createVideoContext !== 'function') {
-      return;
-    }
-    const ctx = wx.createVideoContext('postVideoPlayer', this);
-    if (!ctx || typeof ctx.requestFullScreen !== 'function') {
-      wx.showToast({ title: '当前设备不支持全屏播放', icon: 'none' });
-      return;
-    }
-    try {
-      if (typeof ctx.play === 'function') {
-        ctx.play();
-      }
-      ctx.requestFullScreen({ direction: 0 });
-    } catch (error) {
-      console.error('request post video fullscreen failed:', error);
-      wx.showToast({ title: '全屏播放失败，请重试', icon: 'none' });
-    }
-  },
-
   goToAiAnalyze() {
+    if (!FEATURE_GATES.communityAiActionAnalyzeEnabled) {
+      wx.showToast({
+        title: FEATURE_GATES.communityAiActionAnalyzeLockMessage || '社区AI动作分析暂未开放',
+        icon: 'none'
+      });
+      return;
+    }
     const post = this.data.post || {};
     const video = post.video && typeof post.video === 'object' ? post.video : null;
     const rawFileID = String(video && video.fileID ? video.fileID : '').trim();
     const rawSrc = String(video && video.src ? video.src : '').trim();
+    const safeFileID = this.resolveAnalyzeCloudFileId(rawFileID);
+    const safeSrc = this.isLocalVideoPath(rawSrc) ? rawSrc : '';
+    if (!safeFileID && !safeSrc) {
+      wx.showToast({ title: 'Invalid video source', icon: 'none' });
+      return;
+    }
+
     const query = [
       'from=community_detail',
       `postId=${encodeURIComponent(String(post.id || this.data.postId || '').trim())}`
     ];
-    if (rawFileID) {
-      query.push(`fileID=${encodeURIComponent(rawFileID)}`);
+    if (safeFileID) {
+      query.push(`fileID=${encodeURIComponent(safeFileID)}`);
     }
-    if (rawSrc) {
-      query.push(`videoUrl=${encodeURIComponent(rawSrc)}`);
+    if (safeSrc) {
+      query.push(`videoUrl=${encodeURIComponent(safeSrc)}`);
     }
     wx.navigateTo({
-      url: `/pages/student/ai/analyze/analyze?${query.join('&')}`
+      url: `/pages/coach/sensor/debug/debug?${query.join('&')}`
     });
   },
 
@@ -1010,37 +1762,36 @@ Page({
     const pad = (num) => String(num).padStart(2, '0');
     return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())} ${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
   },
-
   handleCommentSubmitFailure(result) {
     const message = String(result && result.message ? result.message : '');
     if (message.includes('community_blocked')) {
       const blockedUntil = this.formatBlockedUntil(result.blockedUntil);
       const remain = Number(result.remainingMinutes || 0);
       const detail = blockedUntil
-        ? `\u4f60\u5df2\u88ab\u9650\u5236\u8bc4\u8bba\uff0c\u8bf7\u5728 ${blockedUntil} \u540e\u91cd\u8bd5\u3002`
-        : `\u4f60\u5df2\u88ab\u9650\u5236\u8bc4\u8bba\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\uff08\u7ea6 ${remain || 1} \u5206\u949f\uff09\u3002`;
+        ? `?????????? ${blockedUntil} ????`
+        : `??????????????? ${remain || 1} ????`;
       wx.showModal({
-        title: '评论受限',
+        title: '????',
         content: detail,
         showCancel: false
       });
       return;
     }
     if (message.includes('post_unavailable')) {
-      wx.showToast({ title: '帖子暂不可评论', icon: 'none' });
+      wx.showToast({ title: 'Post is unavailable or deleted', icon: 'none' });
       return;
     }
     if (message.includes('user_not_found')) {
-      wx.showToast({ title: '用户信息缺失，请重新登录', icon: 'none' });
+      wx.showToast({ title: 'User info not found. Please login again', icon: 'none' });
       return;
     }
     if (message.includes('parent_comment_not_found')) {
-      wx.showToast({ title: '原评论不存在，请刷新后重试', icon: 'none' });
+      wx.showToast({ title: 'Reply target not found, page refreshed', icon: 'none' });
       this.loadPostDetail(this.data.postId, false, false);
       this.cancelReply();
       return;
     }
-    wx.showToast({ title: '评论失败，请稍后重试', icon: 'none' });
+    wx.showToast({ title: 'Comment failed, retry later', icon: 'none' });
   },
 
   beginReply(e) {
@@ -1051,16 +1802,48 @@ Page({
     }
     this.setData({
       replyingCommentId: commentId,
-      replyingToName: author || '用户'
+      replyingToName: author || 'User'
+    }, () => {
+      this.refreshPostCardHeight();
     });
   },
 
   refreshPostCardHeight() {
+    const now = Date.now();
+    const throttleMs = 160;
+    const lastAt = Number(this._postCardMeasureLastAt || 0);
+    if (lastAt > 0 && now - lastAt < throttleMs) {
+      if (!this._postCardMeasureQueueTimer) {
+        const waitMs = Math.max(16, throttleMs - (now - lastAt));
+        this._postCardMeasureQueueTimer = setTimeout(() => {
+          this._postCardMeasureQueueTimer = null;
+          this.refreshPostCardHeight();
+        }, waitMs);
+      }
+      return;
+    }
+    this._postCardMeasureLastAt = now;
+
+    if (this._postCardMeasureTimer) {
+      clearTimeout(this._postCardMeasureTimer);
+      this._postCardMeasureTimer = null;
+    }
+    if (this._postCardMeasureQueueTimer) {
+      clearTimeout(this._postCardMeasureQueueTimer);
+      this._postCardMeasureQueueTimer = null;
+    }
+
     const measure = () => {
+      if (this._pageUnloaded) {
+        return;
+      }
       const query = this.createSelectorQuery();
       query.select('.post-card').boundingClientRect();
       query.select('.comment-input-bar').boundingClientRect();
       query.exec((res) => {
+        if (this._pageUnloaded) {
+          return;
+        }
         const rect = res && res[0] ? res[0] : null;
         const inputRect = res && res[1] ? res[1] : null;
         const height = rect && rect.height ? Math.ceil(rect.height) : 0;
@@ -1095,7 +1878,10 @@ Page({
     } else {
       setTimeout(measure, 0);
     }
-    setTimeout(measure, 240);
+    this._postCardMeasureTimer = setTimeout(() => {
+      this._postCardMeasureTimer = null;
+      measure();
+    }, POST_CARD_MEASURE_DELAY);
   },
 
   toggleReplyExpand(e) {
@@ -1112,6 +1898,8 @@ Page({
     this.setData({
       replyExpandedMap,
       comments: this.applyReplyExpandState(this.data.comments, replyExpandedMap)
+    }, () => {
+      this.refreshPostCardHeight();
     });
   },
 
@@ -1119,6 +1907,8 @@ Page({
     this.setData({
       replyingCommentId: '',
       replyingToName: ''
+    }, () => {
+      this.refreshPostCardHeight();
     });
   },
 
@@ -1127,9 +1917,10 @@ Page({
       commentText: '',
       commentImages: [],
       canSubmitComment: false
+    }, () => {
+      this.refreshPostCardHeight();
     });
   },
-
   submitComment() {
     if (this.data.submittingComment) {
       return;
@@ -1139,18 +1930,18 @@ Page({
     const hasImages = Array.isArray(this.data.commentImages) && this.data.commentImages.length > 0;
 
     if (!content && !hasImages) {
-      wx.showToast({ title: '请输入文字或添加图片', icon: 'none' });
+      wx.showToast({ title: 'Please enter comment text or upload image', icon: 'none' });
       return;
     }
 
     if (!wx.cloud) {
-      wx.showToast({ title: '当前基础库不支持云开发', icon: 'none' });
+      wx.showToast({ title: 'Cloud capability unavailable', icon: 'none' });
       return;
     }
 
     const postId = this.data.post.id || this.data.postId;
     if (!postId) {
-      wx.showToast({ title: '帖子不存在', icon: 'none' });
+      wx.showToast({ title: 'Post is unavailable or deleted', icon: 'none' });
       return;
     }
 
@@ -1192,10 +1983,10 @@ Page({
         this.resetCommentDraft();
         this.cancelReply();
         this.loadPostDetail(postId, false, false);
-        wx.showToast({ title: replyingCommentId ? '回复成功' : '评论成功', icon: 'success' });
+        wx.showToast({ title: replyingCommentId ? 'Reply posted' : 'Comment posted', icon: 'success' });
       })
       .catch((error) => {
-        console.error('评论失败:', error);
+        console.error('submit comment failed:', error);
         const errorText = String((error && error.message) || '');
         const isMissingFunction = errorText.includes('FunctionName parameter could not be found')
           || errorText.includes('function not found')
@@ -1206,7 +1997,9 @@ Page({
           return;
         }
         wx.showToast({
-          title: isMissingFunction || isOldFunction ? '请先重新部署 quickstartFunctions' : '评论失败，请稍后重试',
+          title: isMissingFunction || isOldFunction
+            ? 'Please deploy/update cloud function quickstartFunctions'
+            : 'Comment failed, retry later',
           icon: 'none'
         });
       })
@@ -1218,19 +2011,21 @@ Page({
   loadLocalPost(postId) {
     const mockPost = {
       id: postId || 'local_post',
-      title: '欢迎来到轮滑社区',
-      content: '这是本地示例帖子。云开发可用后会自动显示真实帖子内容。',
+      title: 'Local Community Post',
+      content: 'This is a local demo post. Real content will show after cloud data is available.',
       author: {
-        name: '系统',
-        avatarUrl: ''
+        name: 'System',
+        avatarUrl: pickRandomAvatar(resolveAvatarSeed({ id: postId || 'local_post', name: 'System' }, 'system'))
       },
+      authorRoleText: '学员',
       time: '2026-02-25 12:00',
       likes: 0,
       comments: 0,
       views: 0,
-      tag: '鍏憡',
+      tag: '\u516c\u544a',
       images: [],
-      video: null
+      video: null,
+      durationText: ''
     };
 
     this.setData({
@@ -1238,15 +2033,11 @@ Page({
       comments: []
     });
   },
-
   onShareAppMessage() {
     const { post } = this.data;
     return {
-      title: post.title || '训练社区帖子',
+      title: post.title || 'Community Post Detail',
       path: `/pages/student/community/detail/detail?id=${post.id || this.data.postId || ''}`
     };
   }
 });
-
-
-

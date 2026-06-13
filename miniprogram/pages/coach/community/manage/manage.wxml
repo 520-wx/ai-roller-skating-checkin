@@ -1,4 +1,4 @@
-﻿<view class="container">
+<view class="container">
   <view class="forum-top-fixed">
     <view class="forum-top-row">
       <view class="forum-notice">
@@ -10,22 +10,23 @@
       </view>
     </view>
     <view class="header-section">
-      <input placeholder="搜索帖子" bindinput="bindSearchInput" class="search-input"/>
-      <button bindtap="addPost" class="add-btn">{{activeTab === 'video' ? '+ 发布视频' : '+ 发布帖子'}}</button>
+      <input placeholder="搜索视频" bindinput="bindSearchInput" class="search-input"/>
+      <button bindtap="addPost" class="add-btn">+ 发布视频</button>
     </view>
     <view class="module-tabs">
-      <view class="module-tab {{activeTab === 'post' ? 'active' : ''}}" data-tab="post" bindtap="switchTab">帖子</view>
-      <view class="module-tab {{activeTab === 'video' ? 'active' : ''}}" data-tab="video" bindtap="switchTab">视频</view>
+      <view class="module-tab active">视频</view>
     </view>
   </view>
 
   <scroll-view class="post-scroll" scroll-y="{{true}}">
-    <view wx:if="{{activeTab === 'video'}}" class="video-list">
+    <view class="video-list">
       <view wx:for="{{posts}}" wx:key="id" class="video-item">
         <video
-          wx:if="{{item.videoSrc || item.videoFileId}}"
+          wx:if="{{item.videoSrc}}"
           class="video-player"
-          src="{{item.videoSrc || item.videoFileId}}"
+          src="{{item.videoSrc}}"
+          poster="{{item.previewImage || ''}}"
+          preload="none"
           controls
           objectFit="cover"
           data-id="{{item.id}}"
@@ -38,12 +39,6 @@
         </view>
         <view class="video-actions">
           <navigator url="/pages/student/community/detail/detail?id={{item.id}}" class="video-detail-btn">查看详情</navigator>
-          <view
-            class="video-ai-btn"
-            data-file-id="{{item.videoFileId}}"
-            data-video-src="{{item.videoSrc}}"
-            bindtap="goToAiAnalyze"
-          >AI动作分析</view>
         </view>
         <view wx:if="{{isAdmin}}" class="admin-actions">
           <button
@@ -54,45 +49,7 @@
             loading="{{moderating}}"
             disabled="{{moderating}}"
           >
-            违规删除并警告
-          </button>
-        </view>
-      </view>
-    </view>
-
-    <view wx:else class="post-list">
-      <view wx:for="{{posts}}" wx:key="id" class="post-item">
-        <navigator url="/pages/student/community/detail/detail?id={{item.id}}" class="post-link">
-          <view class="post-header">
-            <view class="post-author">
-              <image src="{{item.author.avatarUrl || '../../../../images/icons/customer-service.svg'}}" mode="aspectFill" class="author-avatar"></image>
-              <text class="author-name">{{item.author.name}}</text>
-            </view>
-            <text class="post-time">{{item.time}}</text>
-          </view>
-          <text class="post-title">{{item.title}}</text>
-          <text class="post-content">{{item.content}}</text>
-          <image wx:if="{{item.previewImage}}" class="post-media-preview" src="{{item.previewImage}}" mode="aspectFill" data-id="{{item.id}}" binderror="handlePreviewImageError"></image>
-          <view wx:if="{{item.hasVideo}}" class="post-video-hint">🎥 含视频</view>
-          <view class="post-footer">
-            <view class="post-stats">
-              <text class="stat-item">👍 {{item.likes}}</text>
-              <text class="stat-item">💬 {{item.comments}}</text>
-              <text class="stat-item">👀 {{item.views}}</text>
-            </view>
-            <text class="post-tag">{{item.tag}}</text>
-          </view>
-        </navigator>
-        <view wx:if="{{isAdmin}}" class="admin-actions">
-          <button
-            class="moderate-btn"
-            data-id="{{item.id}}"
-            data-title="{{item.title}}"
-            bindtap="confirmModeratePost"
-            loading="{{moderating}}"
-            disabled="{{moderating}}"
-          >
-            违规删除并警告
+            违规删除
           </button>
         </view>
       </view>
@@ -100,8 +57,10 @@
 
     <view wx:if="{{posts.length === 0}}" class="empty-state">
       <text class="empty-icon">🫥</text>
-      <text class="empty-text">{{activeTab === 'video' ? '暂无视频帖子' : '暂无帖子'}}</text>
-      <text class="empty-tip">{{activeTab === 'video' ? '发一个带视频的帖子试试' : '成为第一个发帖的人吧'}}</text>
+      <text class="empty-text">暂无视频</text>
+      <text class="empty-tip">发一个视频试试</text>
     </view>
+    <view class="tabbar-spacer"></view>
   </scroll-view>
 </view>
+<coach-tab-bar selected="community" />

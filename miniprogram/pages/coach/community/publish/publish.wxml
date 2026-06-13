@@ -51,14 +51,31 @@
             mode="aspectFill"
             data-index="{{index}}"
             bindtap="previewSelectedImage"
+            binderror="handleSelectedImageError"
           />
           <view class="remove-icon" data-index="{{index}}" bindtap="removeImage">x</view>
         </view>
       </view>
 
       <view wx:if="{{video}}" class="video-wrap">
-        <video class="video-preview" src="{{video.tempFilePath}}" controls objectFit="cover"></video>
-        <button class="remove-video-btn" bindtap="removeVideo">删除视频</button>
+        <view wx:if="{{video.sourceType === 'message-file'}}" class="video-file-fallback">
+          <text class="video-file-title">已选择本地视频</text>
+          <text class="video-file-name">{{video.fileName || '本地文件'}}</text>
+          <text class="video-file-tip">开发者工具内联预览兼容性差，请点“系统预览”查看</text>
+        </view>
+        <video
+          wx:else
+          class="video-preview"
+          src="{{video.tempFilePath}}"
+          poster="{{video.poster || ''}}"
+          controls
+          objectFit="contain"
+          binderror="handlePreviewVideoError"
+        ></video>
+        <view class="video-preview-actions">
+          <button class="preview-video-btn" bindtap="previewVideoBySystem">系统预览</button>
+          <button class="remove-video-btn" bindtap="removeVideo">删除视频</button>
+        </view>
       </view>
     </view>
   </view>

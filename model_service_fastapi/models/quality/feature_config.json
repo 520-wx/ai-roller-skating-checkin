@@ -1,0 +1,65 @@
+{
+  "node_order": [
+    "head",
+    "l_elbow",
+    "l_knee",
+    "l_skate",
+    "l_wrist",
+    "r_elbow",
+    "r_knee",
+    "r_skate",
+    "r_wrist"
+  ],
+  "channels": [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz",
+    "acc_mag"
+  ],
+  "start_window_seconds": 1.0,
+  "end_window_seconds": 1.0,
+  "min_samples_per_node": 2,
+  "enable_missing_flags": true,
+  "missing_fill_value": 0.0,
+  "min_valid_nodes_per_window": 6,
+  "feature_dim": 1215,
+  "feature_groups": [
+    "window_features",
+    "global_statistics"
+  ],
+  "stats_per_channel": [
+    "mean",
+    "std",
+    "min",
+    "max",
+    "range",
+    "energy",
+    "slope"
+  ],
+  "segment_stats_per_channel": [
+    "mean",
+    "std",
+    "max",
+    "skew",
+    "kurtosis"
+  ],
+  "windows_used": [
+    "start",
+    "end"
+  ],
+  "missing_flags_per_window": 9,
+  "expected_feature_dim_breakdown": {
+    "window_stats_dim": 882,
+    "missing_flag_dim": 18,
+    "segment_stats_dim": 315,
+    "correlation_dim": 0,
+    "frequency_dim": 0,
+    "total_feature_dim": 1215
+  },
+  "feature_name_count": 1215,
+  "top_k": 3,
+  "quality_prediction_policy": "argmax"
+}

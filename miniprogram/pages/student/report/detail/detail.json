@@ -1,3 +1,6 @@
 {
-  "navigationBarTitleText": "报告详情"
+  "navigationBarTitleText": "训练报告",
+  "navigationBarBackgroundColor": "#FFFFFF",
+  "navigationBarTextStyle": "black",
+  "enablePullDownRefresh": true
 }

@@ -1,14 +1,11 @@
 {
   "pages": [
+    "pages/student/index/index",
     "pages/login/login",
     "pages/notification/list/list",
     "pages/notification/detail/detail",
     "pages/init-db/init-db",
-    "pages/student/index/index",
     "pages/student/profile/profile",
-    "pages/student/checkin/checkin",
-    "pages/student/history/history",
-    "pages/student/ai/analyze/analyze",
     "pages/student/schedule/list/list",
     "pages/student/training/plans/plans",
     "pages/student/community/list/list",
@@ -19,10 +16,16 @@
     "pages/student/report/list/list",
     "pages/student/report/detail/detail",
     "pages/coach/index/index",
+    "pages/coach/qrcode/qrcode",
+    "pages/coach/inference-test/inference-test",
+    "pages/coach/inference/history/history",
+    "pages/coach/sensor/debug/debug",
+    "pages/coach/sensor/display/display",
+    "pages/coach/predict-result/result",
+    "pages/coach/sensor/samples/list/list",
     "pages/coach/activities/list/list",
     "pages/coach/activities/publish/publish",
     "pages/coach/students/list/list",
-    "pages/coach/students/checkin/checkin",
     "pages/coach/training/add/add",
     "pages/coach/schedule/manage/manage",
     "pages/coach/students/stats/stats",
@@ -31,27 +34,29 @@
     "pages/coach/payment/orders/orders",
     "pages/coach/report/list/list",
     "pages/coach/report/detail/detail",
+    "pages/coach/permission/manage/manage",
     "pages/coach/profile/profile"
   ],
   "window": {
     "backgroundColor": "#F6F6F6",
     "backgroundTextStyle": "light",
     "navigationBarBackgroundColor": "#F6F6F6",
-    "navigationBarTitleText": "轮滑训练打卡",
+    "navigationBarTitleText": "AI上轮滑",
     "navigationBarTextStyle": "black"
-  },
-  "permission": {
-    "scope.userLocation": {
-      "desc": "用于判断是否在打卡范围内"
-    }
   },
   "sitemapLocation": "sitemap.json",
   "style": "v2",
   "lazyCodeLoading": "requiredComponents",
+  "plugins": {
+    "WechatSI": {
+      "version": "0.3.6",
+      "provider": "wx069ba97219f66d99"
+    }
+  },
   "tabBar": {
     "custom": true,
     "color": "#666",
-    "selectedColor": "#1989fa",
+    "selectedColor": "#35C66B",
     "backgroundColor": "#fff",
     "borderStyle": "black",
     "list": [
@@ -82,4 +87,3 @@
     ]
   }
 }
-

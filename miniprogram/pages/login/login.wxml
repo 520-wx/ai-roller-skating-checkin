@@ -1,38 +1,67 @@
-<view class="container">
-  <view class="logo">
-    <text class="logo-text">轮滑训练打卡</text>
-  </view>
-
-  <view class="login-form">
-    <view class="form-group">
-      <input
-        placeholder="请输入手机号"
-        type="number"
-        maxlength="11"
-        value="{{phone}}"
-        bindinput="bindPhoneInput"
-        class="input"
-      />
-    </view>
-    <view class="form-group">
-      <input
-        placeholder="请输入密码（可选）"
-        password
-        value="{{password}}"
-        bindinput="bindPasswordInput"
-        class="input"
-      />
+<scroll-view class="page-scroll" scroll-y="true" enhanced="true" show-scrollbar="false">
+  <view class="container">
+    <view class="illustration-panel">
+      <image class="illustration-image" src="cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/login-skating-child.png" mode="aspectFill"></image>
+      <view class="illustration-fade"></view>
     </view>
 
-    <button bindtap="loginWithPassword" class="login-btn" loading="{{submitting}}" disabled="{{submitting}}">
-      账号密码登录
-    </button>
-    <button bindtap="loginWithWechat" class="wechat-btn" loading="{{submitting}}" disabled="{{submitting}}">
-      微信授权登录
-    </button>
-  </view>
+    <view class="brand">
+      <view class="logo-title">
+        <text class="logo-ai">AI</text><text class="logo-name">上轮滑</text>
+      </view>
+      <text class="logo-subtitle">快乐学习轮滑</text>
+    </view>
 
-  <view class="role-tip">
-    <text>微信登录可不填手机号，默认普通用户；后续绑定手机号再分配</text>
+    <view class="login-form">
+      <view class="form-group">
+        <input
+          placeholder="请输入手机号"
+          placeholder-class="input-placeholder"
+          type="number"
+          maxlength="11"
+          value="{{phone}}"
+          bindinput="bindPhoneInput"
+          class="input"
+        />
+      </view>
+
+      <view class="form-group">
+        <input
+          placeholder="请输入密码"
+          placeholder-class="input-placeholder"
+          password
+          value="{{password}}"
+          bindinput="bindPasswordInput"
+          class="input"
+        />
+      </view>
+
+      <button bindtap="loginWithPassword" class="login-btn" loading="{{submitting}}" disabled="{{submitting}}">
+        登录
+      </button>
+    </view>
+
+    <view class="wechat-section">
+      <view class="divider">
+        <view class="divider-line"></view>
+        <text class="divider-text">其他登录方式</text>
+        <view class="divider-line"></view>
+      </view>
+      <view class="wechat-circle" bindtap="loginWithWechat">
+        <image class="wechat-icon-img" src="../../images/wechat-login.png" mode="aspectFit"></image>
+      </view>
+    </view>
+
+    <view class="agreement-row">
+      <view class="agreement-check {{agreed ? 'checked' : ''}}" bindtap="toggleAgreement">
+        <text wx:if="{{agreed}}" class="agreement-checkmark">✓</text>
+      </view>
+      <view class="agreement-text-wrap">
+        <text class="agreement-text">我已阅读并同意</text>
+        <text class="agreement-link" catchtap="onTapUserAgreement">《用户协议》</text>
+        <text class="agreement-text">和</text>
+        <text class="agreement-link" catchtap="onTapPrivacyPolicy">《隐私政策》</text>
+      </view>
+    </view>
   </view>
-</view>
+</scroll-view>

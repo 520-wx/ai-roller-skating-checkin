@@ -1,72 +1,100 @@
-﻿<view class="page">
-  <view class="hero-card">
-    <view class="hero-header">
-      <view class="hero-texts">
-        <text class="hero-title">Hello~同学</text>
-        <text class="hero-subtitle">坚持训练，今天也在进步</text>
-      </view>
-      <view class="status-chip status-{{isCheckedIn ? 'completed' : 'pending'}}">
-        {{isCheckedIn ? '已完成' : '未完成'}}
+<view class="page">
+  <view class="home-header">
+    <view class="header-copy">
+      <text class="hello-text">你好，{{userName}}</text>
+      <view class="brand-title">
+        <text class="brand-ai">AI</text><text class="brand-name"> 上轮滑</text>
       </view>
     </view>
-    <view wx:if="{{loadError}}" class="hero-error">{{loadError}}</view>
+    <view class="header-actions">
+      <view class="login-btn" bindtap="goToLogin">
+        <text class="login-text">{{isLoggedIn ? '已登录' : '登录'}}</text>
+      </view>
+    </view>
   </view>
 
-  <view class="panel action-panel">
-    <text class="panel-title">快捷入口</text>
-    <view class="action-list">
-      <navigator url="/pages/student/checkin/checkin" class="action-item primary">
-        <text class="action-icon">📝</text>
-        <text class="action-label">今日打卡</text>
-      </navigator>
+  <view class="training-banner">
+    <image class="banner-bg" src="cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/home-training-bg.png" mode="aspectFill"></image>
+    <view class="banner-shade"></view>
+    <view class="banner-copy">
+      <text class="banner-title">坚持训练</text>
+      <text class="banner-subtitle">让我们一起进步吧！</text>
+      <view class="banner-link" bindtap="goToScheduleList">开始训练 ></view>
+    </view>
+    <image class="banner-child" src="cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/home-training-child.png" mode="aspectFit"></image>
+  </view>
 
-      <navigator url="/pages/student/history/history" class="action-item">
-        <text class="action-icon">📚</text>
-        <text class="action-label">历史记录</text>
-      </navigator>
+  <view class="stats-grid">
+    <view class="stat-card action-analyze-card" bindtap="goToActionAnalyze">
+      <view class="stat-card-head">
+        <text class="stat-title">动作分析</text>
+        <image class="stat-icon" src="../../../images/icons/student-report.png" mode="aspectFit"></image>
+      </view>
+      <view class="stat-lines">
+        <text class="stat-line">连接蓝牙设备</text>
+        <text class="stat-line">AI 智能评分</text>
+      </view>
+      <text class="stat-action">开始分析 ></text>
+    </view>
 
-      <navigator url="/pages/student/ai/analyze/analyze" class="action-item">
-        <text class="action-icon">🎥</text>
-        <text class="action-label">动作分析</text>
-      </navigator>
+    <view class="stat-card report-card" bindtap="goToReportList">
+      <view class="stat-card-head">
+        <text class="stat-title">训练报告</text>
+        <image class="stat-icon" src="../../../images/icons/student-report.png" mode="aspectFit"></image>
+      </view>
+      <view class="stat-lines">
+        <text class="stat-line">本周训练：{{weeklyTrainingCount || 0}} 次</text>
+        <text class="stat-line">训练时长：{{weeklyTrainingMinutes || 0}} 分钟</text>
+      </view>
+      <text class="stat-action">查看详情 ></text>
+    </view>
 
-      <navigator url="/pages/student/schedule/list/list" class="action-item">
-        <text class="action-icon">📅</text>
-        <text class="action-label">课表</text>
-      </navigator>
-
-      <navigator url="/pages/student/report/list/list" class="action-item">
-        <text class="action-icon">📊</text>
-        <text class="action-label">训练报告</text>
-      </navigator>
-
-      <view class="action-item" bindtap="goToNotificationList">
-        <view class="action-top">
-          <text class="action-icon">🔔</text>
+    <view class="stat-card notification-card" bindtap="goToNotificationList">
+      <view class="stat-card-head">
+        <text class="stat-title">消息通知</text>
+        <view class="stat-icon-wrap">
+          <image class="stat-icon" src="../../../images/icons/student-notification.png" mode="aspectFit"></image>
           <text wx:if="{{unreadNotificationCount > 0}}" class="notify-badge">{{unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}}</text>
         </view>
-        <text class="action-label">消息通知</text>
       </view>
+      <view class="stat-lines">
+        <text class="stat-line">{{unreadNotificationCount || 0}} 条未读</text>
+        <text class="stat-line">查看课程与系统通知</text>
+      </view>
+      <text class="stat-action">查看全部 ></text>
     </view>
   </view>
 
-  <view class="panel training-panel">
-    <view class="training-header" bindtap="goToTrainingPlanIndex">
-      <text class="panel-title">近期训练计划</text>
-      <view class="training-more">
-        <text class="training-more-text">查看全部</text>
-        <text class="training-more-arrow">></text>
-      </view>
+  <view class="booking-card">
+    <view class="booking-main">
+      <text class="booking-title">课程预约</text>
+      <text class="booking-subtitle">选择适合你的课程</text>
+      <button class="booking-btn" bindtap="goToScheduleList">去预约</button>
     </view>
-    <view wx:if="{{trainingPlans.length > 0}}" class="training-list">
-      <view wx:for="{{trainingPlans}}" wx:key="id" class="training-item">
-        <text class="training-date">{{item.trainingDate}}</text>
-        <view class="training-right">
-          <text class="training-content">{{item.trainingType}}</text>
-          <text class="training-status status-{{item.statusClass}}">{{item.statusText}}</text>
+    <view class="booking-visual">
+      <image class="booking-illustration" src="../../../images/icons/home-calendar.svg" mode="aspectFit"></image>
+    </view>
+  </view>
+
+  <view class="schedule-card">
+    <view class="section-header" bindtap="goToBookedScheduleList">
+      <text class="section-title">近期课表</text>
+      <text class="section-more">查看更多 ></text>
+    </view>
+    <view wx:if="{{recentSchedules.length > 0}}" class="schedule-list">
+      <view wx:for="{{recentSchedules}}" wx:key="id" class="schedule-item">
+        <view class="schedule-date-box color-{{index % 2}}">
+          <text class="schedule-month-day">{{item.displayDate || item.scheduleDate}}</text>
+          <text class="schedule-week">{{item.weekday || '周'}}</text>
         </view>
+        <view class="schedule-course">
+          <text class="schedule-name">{{item.courseName || '课程'}}</text>
+          <text class="schedule-meta">{{item.displayTime || item.scheduleTime}}  场地：{{item.location || '--'}}</text>
+        </view>
+        <text class="schedule-status status-{{item.statusClass || 'pending'}}">{{item.statusText || '待上课'}}</text>
       </view>
     </view>
-    <view wx:else class="training-empty">教练暂未发布训练任务</view>
   </view>
 </view>
+<custom-tab-bar />
+

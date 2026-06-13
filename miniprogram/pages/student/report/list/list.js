@@ -3,6 +3,7 @@ Page({
     reports: [],
     loading: false,
     loadError: "",
+    totalFlowers: 0,
   },
 
   onLoad() {
@@ -11,6 +12,12 @@ Page({
 
   onShow() {
     this.loadReports();
+  },
+
+  onPullDownRefresh() {
+    this.loadReports().finally(() => {
+      wx.stopPullDownRefresh();
+    });
   },
 
   initCloud() {
@@ -52,16 +59,19 @@ Page({
 
   normalizeReport(item) {
     const safe = item || {};
-    const studentFlowerCount = Number(safe.studentFlowerCount || 0);
+    const studentFlowerCount = Math.max(0, Number(safe.studentFlowerCount || 0));
     return {
       id: safe.id || safe._id || "",
-      title: String(safe.title || "训练总反馈"),
+      title: String(safe.title || "训练总结反馈"),
       contentPreview: String(safe.contentPreview || ""),
       coachName: String(safe.coachName || "教练"),
       createdDate: this.normalizeDate(safe.createdAt || safe.updatedAt),
       studentCount: Number(safe.studentCount || 0),
       studentFlowerCount,
-      flowerText: `🌸${studentFlowerCount}`,
+      flowerText: `${studentFlowerCount}朵`,
+      dailyFlowerText: `获得 ${studentFlowerCount} 朵小红花`,
+      statusText: "已发布",
+      reportTag: studentFlowerCount > 0 ? "小红花奖励" : "课程反馈",
     };
   },
 
@@ -69,9 +79,10 @@ Page({
     if (!this.initCloud()) {
       this.setData({
         reports: [],
+        totalFlowers: 0,
         loadError: "当前基础库不支持云开发",
       });
-      return;
+      return Promise.resolve();
     }
 
     this.setData({
@@ -79,13 +90,15 @@ Page({
       loadError: "",
     });
 
-    wx.cloud
-      .callFunction({
-        name: "quickstartFunctions",
-        data: {
-          type: "listStudentTrainingReports",
-        },
-      })
+    return wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: {
+        type: "listStudentTrainingReports",
+        // 学生端不再强绑本地缓存 userId，直接以当前登录 openid 对应账号为准。
+        forceStudentView: true,
+        expectedRole: "student",
+      },
+    })
       .then((res) => {
         const result = res && res.result ? res.result : {};
         if (!result.success) {
@@ -93,14 +106,17 @@ Page({
         }
 
         const reports = Array.isArray(result.reports) ? result.reports : [];
+        const mappedReports = reports.map((item) => this.normalizeReport(item));
         this.setData({
-          reports: reports.map((item) => this.normalizeReport(item)),
+          reports: mappedReports,
+          totalFlowers: mappedReports.reduce((sum, item) => sum + Number(item.studentFlowerCount || 0), 0),
         });
       })
       .catch((error) => {
         console.error("load student reports failed:", error);
         this.setData({
           reports: [],
+          totalFlowers: 0,
           loadError: "加载训练报告失败",
         });
       })

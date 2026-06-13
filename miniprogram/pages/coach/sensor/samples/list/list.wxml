@@ -1,0 +1,57 @@
+<view class="page">
+  <view class="header">
+    <view class="title-row">
+      <text class="title">传感器训练样本库</text>
+    </view>
+    <view class="filter-row">
+      <picker value="{{sourceTypeIndex}}" range="{{sourceTypeOptions}}" range-key="label" bindchange="onChangeSourceType">
+        <view class="filter-picker">{{sourceTypeOptions[sourceTypeIndex].label}}</view>
+      </picker>
+      <picker value="{{actionTypeIndex}}" range="{{actionTypeOptions}}" range-key="label" bindchange="onChangeActionType">
+        <view class="filter-picker">{{actionTypeOptions[actionTypeIndex].label}}</view>
+      </picker>
+      <button bindtap="onTapRefresh" loading="{{loading}}" class="refresh-btn">刷新</button>
+    </view>
+  </view>
+
+  <view wx:if="{{errorTip}}" class="error-card">
+    <text class="error-text">{{errorTip}}</text>
+  </view>
+
+  <scroll-view class="content-scroll" scroll-y enhanced show-scrollbar="{{false}}">
+    <view wx:if="{{list.length === 0 && !loading}}" class="empty-card">
+      <text class="empty-emoji">📦</text>
+      <text class="empty-text">暂无训练样本数据</text>
+    </view>
+
+    <view wx:if="{{loading && list.length === 0}}" class="loading-card">
+      <text class="loading-text">加载中...</text>
+    </view>
+
+    <view class="list">
+      <view wx:for="{{list}}" wx:key="sampleId" class="item" data-id="{{item.sampleId}}" bindtap="onTapItem">
+        <view class="item-head">
+          <text class="item-sampleId">{{item.sampleId}}</text>
+          <text class="item-source source-{{item.sourceType}}">{{item.sourceType === 'mock' ? '模拟' : '真实'}}</text>
+        </view>
+        <view class="item-meta">
+          <text>{{item.actionTypeLabel || item.actionType}}</text>
+          <text>{{item.frameCount || 0}} 帧</text>
+        </view>
+        <view wx:if="{{item.label && item.label.qualityTag}}" class="item-tag">
+          <text>{{item.label.qualityTag}}</text>
+        </view>
+        <view class="item-foot">
+          <text class="item-time">{{item.savedAt || item.createdAt || '-'}}</text>
+          <button class="delete-btn" catchtap="onTapDeleteItem" data-id="{{item.sampleId}}" loading="{{item.deleting}}">删除</button>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{hasMore}}" class="load-more">
+      <button bindtap="onTapLoadMore" loading="{{loading}}" class="btn" disabled="{{loading}}">
+        {{loading ? '加载中...' : '加载更多'}}
+      </button>
+    </view>
+  </scroll-view>
+</view>

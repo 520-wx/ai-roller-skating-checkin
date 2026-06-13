@@ -1,120 +1,111 @@
-﻿<view class="container">
-  <view class="post-card">
-    <view class="post-header">
-      <view class="post-author">
-        <image src="{{post.author.avatarUrl || '../../../../images/icons/customer-service.svg'}}" mode="aspectFill" class="author-avatar"></image>
-        <view class="author-info">
-          <text class="author-name">{{post.author.name}}</text>
-          <text class="post-time">{{post.time}}</text>
+<view class="detail-page">
+  <view class="post-shell">
+    <view class="post-card">
+      <view class="post-header">
+        <view class="post-author">
+          <image class="author-avatar" src="{{post.author.avatarUrl || 'cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/default-student-avatar.png'}}" mode="aspectFill"></image>
+          <view class="author-copy">
+            <view class="author-row">
+              <text class="author-name">{{post.author.name}}</text>
+              <text class="author-role">{{post.authorRoleText || '学员'}}</text>
+            </view>
+            <text class="post-time">{{post.time}}</text>
+          </view>
         </view>
       </view>
-      <text class="post-tag">{{post.tag}}</text>
-    </view>
 
-    <text class="post-title">{{post.title}}</text>
-    <text class="post-content">{{post.content}}</text>
+      <text wx:if="{{post.content}}" class="post-content">{{post.content}}</text>
 
-    <view wx:if="{{post.images && post.images.length > 0}}" class="post-image-grid">
-      <view wx:for="{{post.images}}" wx:key="*this" class="post-image-item">
-        <image
-          class="post-image"
-          src="{{item}}"
-          mode="aspectFill"
-          data-index="{{index}}"
-          binderror="handlePostImageError"
-          bindtap="previewPostImage"
-        ></image>
+      <view wx:if="{{post.video && post.video.src}}" class="video-card">
+        <video
+          id="postVideoPlayer"
+          class="post-video"
+          src="{{post.video.src}}"
+          controls
+          objectFit="cover"
+          show-fullscreen-btn="{{true}}"
+          show-play-btn="{{true}}"
+          show-center-play-btn="{{false}}"
+          enable-play-gesture="{{true}}"
+          vslide-gesture="{{true}}"
+          vslide-gesture-in-fullscreen="{{true}}"
+          binderror="handlePostVideoError"
+        ></video>
       </view>
-    </view>
-    <view wx:if="{{post.video && (post.video.src || post.video.fileID)}}" class="post-video-wrap">
-      <video
-        id="postVideoPlayer"
-        class="post-video"
-        src="{{post.video.src || post.video.fileID}}"
-        controls
-        objectFit="cover"
-        show-fullscreen-btn="{{true}}"
-        show-play-btn="{{true}}"
-        show-center-play-btn="{{true}}"
-        enable-play-gesture="{{true}}"
-        vslide-gesture="{{true}}"
-        vslide-gesture-in-fullscreen="{{true}}"
-        binderror="handlePostVideoError"
-      ></video>
-      <view class="post-video-action" bindtap="requestPostVideoFullScreen">全屏播放</view>
-    </view>
 
-    <view class="post-stats">
-      <text class="stat-item {{isLiked ? 'stat-liked' : ''}}" bindtap="togglePostLike">👍 {{post.likes}} 点赞</text>
-      <text class="stat-item">💬 {{post.comments}} 评论</text>
-      <text class="stat-item">👀 {{post.views}} 浏览</text>
+      <view wx:if="{{post.images && post.images.length > 0}}" class="post-image-grid">
+        <view wx:for="{{post.images}}" wx:key="*this" class="post-image-item">
+          <image
+            class="post-image"
+            src="{{item}}"
+            mode="aspectFill"
+            data-index="{{index}}"
+            binderror="handlePostImageError"
+            bindtap="previewPostImage"
+          ></image>
+        </view>
+      </view>
+
+      <view class="post-stats">
+        <view class="stat-chip {{isLiked ? 'is-liked' : ''}}" bindtap="togglePostLike">
+          <image class="stat-icon" src="../../../../images/icons/community-heart.svg" mode="aspectFit"></image>
+          <text class="stat-text">{{post.likes || 0}}</text>
+        </view>
+        <view class="stat-chip">
+          <image class="stat-icon" src="../../../../images/icons/community-comment.svg" mode="aspectFit"></image>
+          <text class="stat-text">{{post.comments || comments.length || 0}}</text>
+        </view>
+        <view class="stat-chip">
+          <text class="stat-eye">阅</text>
+          <text class="stat-text">{{post.views || 0}}</text>
+        </view>
+      </view>
     </view>
   </view>
-  <view class="post-card-spacer" style="height: {{postCardHeight}}px;"></view>
 
-  <view class="comment-section" style="top: {{commentSectionTopPx}}px; height: {{commentSectionHeightPx}}px;">
-    <view class="comment-header">
+  <view class="comment-shell">
+    <view class="comment-head">
       <text class="comment-title">评论区</text>
-      <view class="comment-header-right">
-        <text class="comment-count">{{post.comments || comments.length}} 条评论</text>
-        <view class="comment-ai-btn" bindtap="goToAiAnalyze">AI动作分析</view>
-      </view>
+      <text class="comment-count">{{post.comments || comments.length || 0}} 条评论</text>
     </view>
 
-    <scroll-view class="comment-list-scroll" scroll-y="{{true}}">
-      <view wx:if="{{comments.length > 0}}" class="comment-list">
-        <view wx:for="{{comments}}" wx:key="id" wx:for-item="comment" wx:for-index="cIndex" class="comment-item">
-          <view class="comment-header-row">
-            <text class="comment-author">{{comment.author}}</text>
-            <text class="comment-time">{{comment.time}}</text>
-          </view>
-
-          <text wx:if="{{comment.content}}" class="comment-content">{{comment.content}}</text>
-
-          <view wx:if="{{comment.images && comment.images.length > 0}}" class="comment-image-grid">
-            <view wx:for="{{comment.images}}" wx:key="*this" wx:for-item="img" wx:for-index="imgIndex" class="comment-image-item">
-              <image
-                class="comment-image"
-                src="{{img}}"
-                mode="aspectFill"
-                data-comment-index="{{cIndex}}"
-                data-image-index="{{imgIndex}}"
-                binderror="handleCommentImageError"
-                bindtap="previewCommentImage"
-              ></image>
+    <view wx:if="{{comments.length > 0}}" class="comment-list">
+      <view wx:for="{{comments}}" wx:key="id" wx:for-item="comment" wx:for-index="cIndex" class="comment-item">
+        <view class="comment-body">
+          <image class="comment-avatar" src="cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/default-student-avatar.png" mode="aspectFill"></image>
+          <view class="comment-main">
+            <view class="comment-top">
+              <text class="comment-author">{{comment.author}}</text>
+              <text class="comment-time">{{comment.time}}</text>
             </view>
-          </view>
-          <view class="comment-actions">
+            <text wx:if="{{comment.content}}" class="comment-content">{{comment.content}}</text>
+
+            <view wx:if="{{comment.images && comment.images.length > 0}}" class="comment-image-grid">
+              <view wx:for="{{comment.images}}" wx:key="*this" wx:for-item="img" wx:for-index="imgIndex" class="comment-image-item">
+                <image
+                  class="comment-image"
+                  src="{{img}}"
+                  mode="aspectFill"
+                  data-comment-index="{{cIndex}}"
+                  data-image-index="{{imgIndex}}"
+                  binderror="handleCommentImageError"
+                  bindtap="previewCommentImage"
+                ></image>
+              </view>
+            </view>
+
             <text class="reply-action" data-comment-id="{{comment.id}}" data-author="{{comment.author}}" bindtap="beginReply">回复</text>
-          </view>
 
-          <view wx:if="{{comment.replies && comment.replies.length > 0}}" class="reply-list">
-            <view wx:for="{{comment.displayReplies || comment.replies}}" wx:key="id" wx:for-item="reply" wx:for-index="rIndex" class="reply-item">
-              <view class="reply-header-row">
-                <text class="reply-author">{{reply.author}}</text>
-                <text class="reply-time">{{reply.time}}</text>
-              </view>
-              <text wx:if="{{reply.content}}" class="reply-content">回复 {{reply.replyToName}}：{{reply.content}}</text>
-              <view wx:if="{{reply.images && reply.images.length > 0}}" class="reply-image-grid">
-                <view wx:for="{{reply.images}}" wx:key="*this" wx:for-item="replyImg" wx:for-index="replyImgIndex" class="comment-image-item">
-                  <image
-                    class="comment-image"
-                    src="{{replyImg}}"
-                    mode="aspectFill"
-                    data-comment-index="{{cIndex}}"
-                    data-reply-index="{{rIndex}}"
-                    data-image-index="{{replyImgIndex}}"
-                    binderror="handleCommentImageError"
-                    bindtap="previewCommentImage"
-                  ></image>
+            <view wx:if="{{comment.replies && comment.replies.length > 0}}" class="reply-list">
+              <view wx:for="{{comment.displayReplies || comment.replies}}" wx:key="id" wx:for-item="reply" wx:for-index="rIndex" class="reply-item">
+                <view class="reply-top">
+                  <text class="reply-author">{{reply.author}}</text>
+                  <text class="reply-time">{{reply.time}}</text>
                 </view>
+                <text wx:if="{{reply.content}}" class="reply-content">回复 {{reply.replyToName}}：{{reply.content}}</text>
               </view>
-              <view class="comment-actions">
-                <text class="reply-action" data-comment-id="{{comment.id}}" data-author="{{reply.author}}" bindtap="beginReply">回复</text>
-              </view>
-            </view>
-            <view wx:if="{{comment.canExpandReplies}}" class="reply-expand-wrap">
               <text
+                wx:if="{{comment.canExpandReplies}}"
                 class="reply-expand-action"
                 data-comment-id="{{comment.id}}"
                 bindtap="toggleReplyExpand"
@@ -123,13 +114,13 @@
           </view>
         </view>
       </view>
+    </view>
 
-      <view wx:else class="empty-state">
-        <text class="empty-icon">💭</text>
-        <text class="empty-text">还没有评论</text>
-        <text class="empty-tip">快来发表你的看法吧</text>
-      </view>
-    </scroll-view>
+    <view wx:else class="empty-state">
+      <image class="empty-icon" src="../../../../images/icons/community-comment.svg" mode="aspectFit"></image>
+      <text class="empty-text">还没有评论</text>
+      <text class="empty-tip">快来发表你的看法吧</text>
+    </view>
   </view>
 
   <view class="comment-input-bar">
@@ -137,32 +128,17 @@
       <text class="replying-text">正在回复 {{replyingToName}}</text>
       <text class="replying-cancel" bindtap="cancelReply">取消</text>
     </view>
-
-    <view wx:if="{{commentImages.length > 0}}" class="draft-image-grid">
-      <view wx:for="{{commentImages}}" wx:key="*this" class="draft-image-item">
-        <image
-          class="draft-image"
-          src="{{item}}"
-          mode="aspectFill"
-          data-index="{{index}}"
-          bindtap="previewSelectedCommentImage"
-        ></image>
-        <view class="draft-remove" data-index="{{index}}" bindtap="removeCommentImage">x</view>
-      </view>
-    </view>
-
     <view class="comment-input-row">
       <view class="comment-input-shell">
         <input
           class="comment-input"
-          placeholder="{{replyingCommentId ? ('回复 ' + replyingToName + '...') : '友善评论，理性交流'}}"
+          placeholder="{{replyingCommentId ? ('回复 ' + replyingToName + '...') : '写评论...'}}"
           value="{{commentText}}"
           maxlength="200"
           confirm-type="send"
           bindinput="bindCommentInput"
           bindconfirm="submitComment"
         />
-        <button class="comment-image-trigger" bindtap="chooseCommentImages" hover-class="none" style="width: 59rpx; display: block; box-sizing: border-box; left: 0rpx; top: 0rpx">图片</button>
       </view>
       <button
         class="comment-btn {{canSubmitComment ? 'active' : ''}}"
@@ -173,4 +149,3 @@
     </view>
   </view>
 </view>
-

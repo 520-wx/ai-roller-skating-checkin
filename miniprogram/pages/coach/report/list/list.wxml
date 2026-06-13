@@ -12,7 +12,7 @@
 
     <textarea
       class="content-input"
-      placeholder="请输入本次训练总反馈，发布后会通知名下所有学生"
+      placeholder="请输入本次训练总反馈，发布后会通知名下所有学员"
       maxlength="3000"
       value="{{contentInput}}"
       bindinput="onContentInput"
@@ -21,6 +21,7 @@
     <view class="flower-section">
       <view class="flower-title-row">
         <text class="flower-title">颁发小红花</text>
+        <text class="flower-tip">仅已设置课时且已上课的学员可发放小红花</text>
       </view>
 
       <view wx:if="{{studentsLoading}}" class="flower-state">学员加载中...</view>
@@ -29,10 +30,14 @@
 
       <view wx:else class="flower-list">
         <view wx:for="{{students}}" wx:key="id" class="flower-item">
-          <text class="student-name">{{item.name}}</text>
-          <view class="flower-editor-row">
+          <view class="student-row">
+            <text class="student-name">{{item.name}}</text>
+            <text wx:if="{{!item.canReceiveFlower}}" class="student-lock">{{item.flowerDisabledText || '未上课'}}</text>
+            <text wx:elif="{{item.completedLessonCount > 0}}" class="student-meta">已上课{{item.completedLessonCount}}次</text>
+          </view>
+          <view class="flower-editor-row {{!item.canReceiveFlower ? 'disabled' : ''}}">
             <view
-              class="flower-step"
+              class="flower-step {{!item.canReceiveFlower ? 'disabled' : ''}}"
               data-id="{{item.id}}"
               data-count="{{item.flowerCount}}"
               bindtap="onFlowerMinus"
@@ -44,11 +49,12 @@
               placeholder="0-5"
               value="{{item.flowerInputText}}"
               data-id="{{item.id}}"
+              disabled="{{!item.canReceiveFlower}}"
               bindinput="onFlowerInput"
               bindblur="onFlowerInputBlur"
             />
             <view
-              class="flower-step"
+              class="flower-step {{!item.canReceiveFlower ? 'disabled' : ''}}"
               data-id="{{item.id}}"
               data-count="{{item.flowerCount}}"
               bindtap="onFlowerPlus"
@@ -60,7 +66,7 @@
     </view>
 
     <button class="publish-btn" bindtap="publishReport" loading="{{publishing}}" disabled="{{publishing}}">
-      {{publishing ? '发布中...' : '发布并通知所有学生'}}
+      {{publishing ? '发布中...' : '发布并通知所有学员'}}
     </button>
   </view>
 

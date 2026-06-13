@@ -1,4 +1,6 @@
-const DEFAULT_TITLE = "\u8f6e\u6ed1\u8bad\u7ec3\u8bfe\u7a0b";
+const DEFAULT_TITLE = "轮滑训练课程";
+const MAX_STUDENTS = 3;
+const STUDENT_UNLIMITED = true;
 const DEFAULT_WEEKLY_TEMPLATE = [
   { weekday: 2, startTime: "18:50", endTime: "20:30" },
   { weekday: 4, startTime: "18:50", endTime: "20:30" },
@@ -10,66 +12,125 @@ const DEFAULT_WEEKLY_TEMPLATE = [
 ];
 
 const CREATE_ERROR_TEXT = {
-  date_required: "\u8bf7\u5148\u9009\u62e9\u65e5\u671f",
-  time_required: "\u8bf7\u5b8c\u6574\u9009\u62e9\u65f6\u95f4",
-  invalid_time_range: "\u7ed3\u675f\u65f6\u95f4\u9700\u5927\u4e8e\u5f00\u59cb\u65f6\u95f4",
-  slot_conflict: "\u8be5\u65f6\u95f4\u6bb5\u5df2\u6709\u5176\u4ed6\u8bfe\u8868",
-  permission_denied: "\u4ec5\u6559\u7ec3\u53ef\u53d1\u5e03\u8bfe\u8868",
+  date_required: "请先选择日期",
+  time_required: "请完整选择时间",
+  invalid_time_range: "结束时间需晚于开始时间",
+  slot_conflict: "该时间段已有其他课表",
+  permission_denied: "仅教练或管理员可发布课程",
+  target_not_coach: "请选择有效教练",
+  coach_not_found: "教练不存在",
 };
 
-const LOAD_ERROR_TEXT = {
-  permission_denied: "\u4ec5\u6559\u7ec3\u53ef\u67e5\u770b\u8bfe\u8868",
+const TEXT = {
+  coach: "教练",
+  noPageForStudent: "学生端不能查看该页面",
+  onlyCoachOrAdminCanPublish: "仅教练或管理员可发布课程",
+  noCloud: "当前不支持云开发",
+  publishSuccess: "课程发布成功",
+  publishFail: "发布失败，请重试",
+  coachListLoadFail: "教练列表加载失败",
+  noManagedCoach: "暂无可发布教练，请先配置",
+  weeklyTitle: "一键生成本周课表",
+  weeklyContent: "将按固定模板生成本周课表，重复时间会自动跳过。",
+  weeklyLoading: "生成中...",
+  weeklyResultTitle: "生成结果",
+  weeklyResultContent: "新增 %s 节，跳过 %s 节",
+  weeklyFail: "生成失败",
+  publishLoading: "发布中...",
 };
 
 Page({
   data: {
+    role: "",
+    isAdmin: false,
+    canPublishPermission: false,
+    coachOptions: [],
+    selectedCoachCount: 0,
+    totalCoachCount: 0,
     form: {
       date: "",
       startTime: "",
       endTime: "",
-      title: DEFAULT_TITLE,
       notes: "",
     },
     creating: false,
     generatingWeekly: false,
-    loading: false,
-    loadError: "",
-    slots: [],
   },
 
-  onLoad() {
+  onLoad(options) {
     if (!this.guardCoachAccess()) {
       return;
     }
+
+    const incomingRole = String(options && options.role ? options.role : "").trim().toLowerCase();
+    if (incomingRole === "admin") {
+      wx.setStorageSync("userRole", "admin");
+    } else if (incomingRole === "coach") {
+      wx.setStorageSync("userRole", "coach");
+    }
+
+    const role = this.resolveRole();
+    const isAdmin = role === "admin";
+    this.setData({
+      role,
+      isAdmin,
+      canPublishPermission: this.isSeniorCoachOrAdmin(),
+      coachOptions: [],
+      selectedCoachCount: 0,
+      totalCoachCount: 0,
+    });
+
     this.setTodayDate();
-    this.loadSlots();
+    const app = getApp();
+    if (app && typeof app.requestScheduleBookingSubscribe === "function") {
+      app.requestScheduleBookingSubscribe({ silent: true }).catch(() => null);
+    }
+    this.loadCoachOptions();
   },
 
   onShow() {
     if (!this.guardCoachAccess()) {
       return;
     }
-    this.loadSlots();
+    const role = this.resolveRole();
+    const isAdmin = role === "admin";
+    const canPublishPermission = this.isSeniorCoachOrAdmin();
+    if (
+      this.data.role !== role
+      || this.data.isAdmin !== isAdmin
+      || this.data.canPublishPermission !== canPublishPermission
+    ) {
+      this.setData({ role, isAdmin, canPublishPermission });
+    }
+    this.loadCoachOptions();
   },
 
-  isCoachOrAdmin() {
+  resolveRole() {
     const localUserInfo = wx.getStorageSync("userInfo") || {};
-    const roleList = [
+    const roles = [
       wx.getStorageSync("accountRole"),
       wx.getStorageSync("userRole"),
       localUserInfo.role,
     ];
-    return roleList.some((role) => {
-      const raw = String(role || "").trim().toLowerCase();
-      return raw === "coach" || raw === "admin";
-    });
+    if (roles.some((role) => String(role || "").trim().toLowerCase() === "admin")) {
+      return "admin";
+    }
+    if (roles.some((role) => String(role || "").trim().toLowerCase() === "coach")) {
+      return "coach";
+    }
+    return "";
+  },
+
+  isCoachOrAdmin() {
+    const role = this.resolveRole();
+    return role === "coach" || role === "admin";
   },
 
   guardCoachAccess() {
     if (this.isCoachOrAdmin()) {
       return true;
     }
-    wx.showToast({ title: "学生端不能制作课表", icon: "none" });
+    wx.showToast({ title: TEXT.noPageForStudent, icon: "none" });
     setTimeout(() => {
       const pages = getCurrentPages();
       if (pages.length > 1) {
@@ -100,14 +161,156 @@ Page({
     const month = String(now.getMonth() + 1).padStart(2, "0");
     const day = String(now.getDate()).padStart(2, "0");
     const today = `${now.getFullYear()}-${month}-${day}`;
-    this.setData({
-      "form.date": today,
-    });
+    this.setData({ "form.date": today });
   },
 
   getLocalCoachId() {
     const userInfo = wx.getStorageSync("userInfo") || {};
     return String(userInfo.id || userInfo._id || "").trim();
+  },
+
+  getCurrentUserId() {
+    return this.getLocalCoachId();
+  },
+
+  getActorPayload() {
+    const userId = this.getCurrentUserId();
+    const payload = {
+      expectedRole: "coach_or_admin",
+    };
+    if (userId) {
+      payload.userId = userId;
+      payload.preferUserId = true;
+    }
+    return payload;
+  },
+
+  isSeniorCoachOrAdmin() {
+    return this.isCoachOrAdmin();
+  },
+
+  ensurePublishPermission() {
+    const role = this.resolveRole();
+    const isAdmin = role === "admin";
+    const canPublishPermission = this.isSeniorCoachOrAdmin();
+    if (
+      this.data.role !== role
+      || this.data.isAdmin !== isAdmin
+      || this.data.canPublishPermission !== canPublishPermission
+    ) {
+      this.setData({ role, isAdmin, canPublishPermission });
+    }
+    if (canPublishPermission) {
+      return true;
+    }
+    if (role === "coach") {
+      wx.showToast({ title: TEXT.onlyCoachOrAdminCanPublish, icon: "none" });
+      return false;
+    }
+    wx.showToast({ title: TEXT.onlyCoachOrAdminCanPublish, icon: "none" });
+    return false;
+  },
+
+  applyCoachOptions(options) {
+    const list = Array.isArray(options) ? options : [];
+    const selectedCount = list.filter((item) => !!item.checked).length;
+    this.setData({
+      coachOptions: list,
+      selectedCoachCount: selectedCount,
+      totalCoachCount: list.length,
+    });
+  },
+
+  loadCoachOptions() {
+    if (!this.initCloud()) {
+      return Promise.resolve();
+    }
+
+    const role = this.resolveRole();
+    const isAdmin = role === "admin";
+    if (!isAdmin) {
+      const coachId = this.getLocalCoachId();
+      const userInfo = wx.getStorageSync("userInfo") || {};
+      const coachName = String(userInfo.name || userInfo.nickName || "").trim() || TEXT.coach;
+      const selfOptions = coachId
+        ? [{
+          id: coachId,
+          name: coachName,
+          role: "coach",
+          levelLabel: "",
+          checked: true,
+        }]
+        : [];
+      this.applyCoachOptions(selfOptions);
+      return Promise.resolve();
+    }
+
+    const payload = {
+      type: "listCoachAdminAccessUsers",
+      ...this.getActorPayload(),
+    };
+
+    return wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: payload,
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (!result.success) {
+        throw new Error(String(result.message || "list_coach_admin_access_users_failed"));
+      }
+      const list = Array.isArray(result.users) ? result.users : [];
+      const options = list
+        .filter((item) => String(item && item.role ? item.role : "").trim().toLowerCase() === "coach")
+        .map((item) => ({
+          id: String(item.id || item._id || "").trim(),
+          name: String(item.name || item.nickName || "").trim() || TEXT.coach,
+          role: "coach",
+          levelLabel: String(item.levelLabel || "").trim(),
+          checked: false,
+        }))
+        .filter((item) => item.id);
+      this.applyCoachOptions(options);
+    }).catch((error) => {
+      console.error("load coach options failed:", error);
+      this.applyCoachOptions([]);
+      wx.showToast({ title: TEXT.coachListLoadFail, icon: "none" });
+    });
+  },
+
+  onCoachMultiChange(e) {
+    const selectedValues = Array.isArray(e && e.detail && e.detail.value) ? e.detail.value : [];
+    const selectedSet = new Set(selectedValues.map((item) => String(item || "").trim()).filter(Boolean));
+    const options = (Array.isArray(this.data.coachOptions) ? this.data.coachOptions : []).map((item) => ({
+      ...item,
+      checked: selectedSet.has(String(item.id || "").trim()),
+    }));
+    this.applyCoachOptions(options);
+  },
+
+  onSelectAllCoaches() {
+    const options = (Array.isArray(this.data.coachOptions) ? this.data.coachOptions : []).map((item) => ({
+      ...item,
+      checked: true,
+    }));
+    this.applyCoachOptions(options);
+  },
+
+  onClearCoachSelection() {
+    const options = (Array.isArray(this.data.coachOptions) ? this.data.coachOptions : []).map((item) => ({
+      ...item,
+      checked: false,
+    }));
+    this.applyCoachOptions(options);
+  },
+
+  getPublishCoachIds() {
+    if (!this.data.isAdmin) {
+      const selfId = this.getLocalCoachId();
+      return selfId ? [selfId] : [];
+    }
+    return (Array.isArray(this.data.coachOptions) ? this.data.coachOptions : [])
+      .map((item) => String(item && item.id ? item.id : "").trim())
+      .filter(Boolean);
   },
 
   onDateChange(e) {
@@ -128,96 +331,179 @@ Page({
     });
   },
 
-  onTitleInput(e) {
-    this.setData({
-      "form.title": String(e && e.detail ? e.detail.value : "").slice(0, 40),
-    });
-  },
-
   onNotesInput(e) {
     this.setData({
       "form.notes": String(e && e.detail ? e.detail.value : "").slice(0, 300),
     });
   },
 
-  buildCreatePayload() {
+  buildCreatePayload(coachId) {
     const form = this.data.form || {};
     return {
-      coachId: this.getLocalCoachId(),
+      ...this.getActorPayload(),
+      coachId: String(coachId || "").trim(),
       date: String(form.date || "").trim(),
       startTime: String(form.startTime || "").trim(),
       endTime: String(form.endTime || "").trim(),
       title: DEFAULT_TITLE,
-      maxStudents: 0,
+      maxStudents: MAX_STUDENTS,
+      studentUnlimited: STUDENT_UNLIMITED,
       notes: String(form.notes || "").trim(),
     };
   },
 
   buildWeeklyTemplatePayload() {
-    const form = this.data.form || {};
-    const title = DEFAULT_TITLE;
-    const notes = String(form.notes || "").trim();
+    const notes = String((this.data.form || {}).notes || "").trim();
     return DEFAULT_WEEKLY_TEMPLATE.map((item) => ({
       ...item,
-      title,
+      title: DEFAULT_TITLE,
       notes,
-      maxStudents: 0,
+      maxStudents: MAX_STUDENTS,
+      studentUnlimited: STUDENT_UNLIMITED,
     }));
   },
 
+  extractErrorMessage(error) {
+    const text = String((error && error.message) || "");
+    return text || "unknown_error";
+  },
+
+  getCoachNameMap(coachIds) {
+    const idList = Array.isArray(coachIds) ? coachIds : [];
+    const map = {};
+    const options = Array.isArray(this.data.coachOptions) ? this.data.coachOptions : [];
+    options.forEach((item) => {
+      const id = String(item && item.id ? item.id : "").trim();
+      if (!id) {
+        return;
+      }
+      map[id] = String(item && item.name ? item.name : "").trim() || TEXT.coach;
+    });
+
+    const selfId = this.getLocalCoachId();
+    if (selfId && !map[selfId]) {
+      const userInfo = wx.getStorageSync("userInfo") || {};
+      map[selfId] = String(userInfo.name || userInfo.nickName || "").trim() || TEXT.coach;
+    }
+
+    idList.forEach((id) => {
+      const key = String(id || "").trim();
+      if (key && !map[key]) {
+        map[key] = TEXT.coach;
+      }
+    });
+    return map;
+  },
+
+  getErrorTextByCode(code) {
+    const key = String(code || "").trim();
+    if (key === "senior_coach_required") {
+      return "\u4ec5\u9ad8\u7ea7\u6559\u7ec3\u548c\u7ba1\u7406\u5458\u53ef\u53d1\u5e03\u8bfe\u7a0b";
+    }
+    return CREATE_ERROR_TEXT[key] || key || "未知错误";
+  },
+
+  formatCoachFailureLines(failureDetails) {
+    const list = Array.isArray(failureDetails) ? failureDetails : [];
+    return list.map((item) => {
+      const name = String(item && item.coachName ? item.coachName : "").trim() || TEXT.coach;
+      const errorCode = String(item && item.errorCode ? item.errorCode : "").trim();
+      return `${name}: ${this.getErrorTextByCode(errorCode)}`;
+    });
+  },
+
   onCreateSlot() {
-    if (!this.guardCoachAccess()) {
+    if (!this.guardCoachAccess() || !this.ensurePublishPermission()) {
       return;
     }
     if (this.data.creating) {
       return;
     }
     if (!this.initCloud()) {
-      wx.showToast({ title: "\u5f53\u524d\u4e0d\u652f\u6301\u4e91\u5f00\u53d1", icon: "none" });
+      wx.showToast({ title: TEXT.noCloud, icon: "none" });
       return;
     }
 
-    const payload = this.buildCreatePayload();
-    if (!payload.date) {
+    const coachIds = this.getPublishCoachIds();
+    if (!coachIds.length) {
+      wx.showToast({ title: TEXT.noManagedCoach, icon: "none" });
+      return;
+    }
+
+    const samplePayload = this.buildCreatePayload(coachIds[0]);
+    if (!samplePayload.date) {
       wx.showToast({ title: CREATE_ERROR_TEXT.date_required, icon: "none" });
       return;
     }
-    if (!payload.startTime || !payload.endTime) {
+    if (!samplePayload.startTime || !samplePayload.endTime) {
       wx.showToast({ title: CREATE_ERROR_TEXT.time_required, icon: "none" });
       return;
     }
 
     this.setData({ creating: true });
-    wx.showLoading({ title: "\u53d1\u5e03\u4e2d...", mask: true });
+    wx.showLoading({ title: TEXT.publishLoading, mask: true });
 
-    wx.cloud
-      .callFunction({
-        name: "quickstartFunctions",
-        data: {
-          type: "createScheduleSlot",
-          ...payload,
-        },
-      })
-      .then((res) => {
-        const result = res && res.result ? res.result : {};
-        if (!result.success) {
-          throw new Error(String(result.message || "create_schedule_slot_failed"));
+    const coachNameMap = this.getCoachNameMap(coachIds);
+    const tasks = coachIds.map((coachId) => wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: {
+        type: "createScheduleSlot",
+        ...this.buildCreatePayload(coachId),
+      },
+    }).then((res) => {
+      const result = res && res.result ? res.result : {};
+      if (!result.success) {
+        throw new Error(String(result.message || "create_schedule_slot_failed"));
+      }
+      return { coachId, result };
+    }).catch((error) => {
+      throw { coachId, error };
+    }));
+
+    Promise.allSettled(tasks)
+      .then((results) => {
+        const successCount = results.filter((item) => item.status === "fulfilled").length;
+        const failed = results.filter((item) => item.status === "rejected");
+        const failCount = failed.length;
+        const failureDetails = failed.map((item) => {
+          const reason = item && item.reason ? item.reason : {};
+          const coachId = String(reason.coachId || "").trim();
+          const errorCode = this.extractErrorMessage(reason.error || reason);
+          return {
+            coachId,
+            coachName: coachNameMap[coachId] || TEXT.coach,
+            errorCode,
+          };
+        });
+        if (!successCount) {
+          const firstMsg = failureDetails[0] && failureDetails[0].errorCode
+            ? failureDetails[0].errorCode
+            : this.extractErrorMessage(failed[0] && failed[0].reason);
+          wx.showToast({ title: CREATE_ERROR_TEXT[firstMsg] || TEXT.publishFail, icon: "none" });
+          return;
         }
-
-        wx.showToast({ title: "\u8bfe\u8868\u53d1\u5e03\u6210\u529f", icon: "success" });
         this.setData({
           "form.startTime": "",
           "form.endTime": "",
           "form.notes": "",
-          "form.title": DEFAULT_TITLE,
         });
-        this.loadSlots();
-      })
-      .catch((error) => {
-        const msg = String((error && error.message) || "");
-        wx.showToast({
-          title: CREATE_ERROR_TEXT[msg] || "\u53d1\u5e03\u5931\u8d25\uff0c\u8bf7\u91cd\u8bd5",
-          icon: "none",
+        if (!failCount) {
+          wx.showToast({ title: TEXT.publishSuccess, icon: "success" });
+          return;
+        }
+        const failLines = this.formatCoachFailureLines(failureDetails);
+        const contentLines = [
+          `成功 ${successCount} 位教练，失败 ${failCount} 位教练`,
+          "",
+          ...failLines.slice(0, 6),
+        ];
+        if (failLines.length > 6) {
+          contentLines.push(`其余 ${failLines.length - 6} 位请稍后重试`);
+        }
+        wx.showModal({
+          title: "发布结果",
+          content: contentLines.join("\n"),
+          showCancel: false,
         });
       })
       .finally(() => {
@@ -227,59 +513,99 @@ Page({
   },
 
   onGenerateWeeklySlots() {
-    if (!this.guardCoachAccess()) {
+    if (!this.guardCoachAccess() || !this.ensurePublishPermission()) {
       return;
     }
     if (this.data.generatingWeekly || this.data.creating) {
       return;
     }
     if (!this.initCloud()) {
-      wx.showToast({ title: "\u5f53\u524d\u4e0d\u652f\u6301\u4e91\u5f00\u53d1", icon: "none" });
+      wx.showToast({ title: TEXT.noCloud, icon: "none" });
       return;
     }
 
+    const coachIds = this.getPublishCoachIds();
+    if (!coachIds.length) {
+      wx.showToast({ title: TEXT.noManagedCoach, icon: "none" });
+      return;
+    }
     const template = this.buildWeeklyTemplatePayload();
+
     wx.showModal({
-      title: "\u4e00\u952e\u751f\u6210",
-      content: "\u5c06\u6309\u56fa\u5b9a\u6a21\u677f\u751f\u6210\u672c\u5468\u8bfe\u8868\uff0c\u91cd\u590d\u65f6\u95f4\u4f1a\u81ea\u52a8\u8df3\u8fc7\u3002",
+      title: TEXT.weeklyTitle,
+      content: TEXT.weeklyContent,
       success: (modalRes) => {
         if (!modalRes.confirm) {
           return;
         }
 
         this.setData({ generatingWeekly: true });
-        wx.showLoading({ title: "\u751f\u6210\u4e2d...", mask: true });
+        wx.showLoading({ title: TEXT.weeklyLoading, mask: true });
 
-        wx.cloud
-          .callFunction({
-            name: "quickstartFunctions",
-            data: {
-              type: "createWeeklyScheduleSlots",
-              coachId: this.getLocalCoachId(),
-              template,
-            },
-          })
-          .then((res) => {
-            const result = res && res.result ? res.result : {};
-            if (!result.success) {
-              throw new Error(String(result.message || "create_weekly_schedule_slots_failed"));
-            }
-            const createdCount = Number(result.createdCount || 0);
-            const skippedCount = Number(result.skippedCount || 0);
-            wx.showModal({
-              title: "\u751f\u6210\u7ed3\u679c",
-              content: `\u65b0\u589e ${createdCount} \u8282\uff0c\u8df3\u8fc7 ${skippedCount} \u8282`,
-              showCancel: false,
+        const coachNameMap = this.getCoachNameMap(coachIds);
+        const tasks = coachIds.map((coachId) => wx.cloud.callFunction({
+          name: "quickstartFunctions",
+          data: {
+            type: "createWeeklyScheduleSlots",
+            ...this.getActorPayload(),
+            coachId,
+            template,
+          },
+        }).then((res) => {
+          const result = res && res.result ? res.result : {};
+          if (!result.success) {
+            throw new Error(String(result.message || "create_weekly_schedule_slots_failed"));
+          }
+          return { coachId, result };
+        }).catch((error) => {
+          throw { coachId, error };
+        }));
+
+        Promise.allSettled(tasks)
+          .then((results) => {
+            let createdCount = 0;
+            let skippedCount = 0;
+            let failCount = 0;
+            const failureDetails = [];
+            results.forEach((item) => {
+              if (item.status === "fulfilled") {
+                const value = item.value && item.value.result ? item.value.result : {};
+                createdCount += Number(value.createdCount || 0);
+                skippedCount += Number(value.skippedCount || 0);
+              } else {
+                failCount += 1;
+                const reason = item && item.reason ? item.reason : {};
+                const coachId = String(reason.coachId || "").trim();
+                failureDetails.push({
+                  coachId,
+                  coachName: coachNameMap[coachId] || TEXT.coach,
+                  errorCode: this.extractErrorMessage(reason.error || reason),
+                });
+              }
             });
-            this.loadSlots();
-          })
-          .catch((error) => {
-            const msg = String((error && error.message) || "");
-            if (msg.includes("permission_denied")) {
-              wx.showToast({ title: "\u4ec5\u6559\u7ec3\u53ef\u751f\u6210\u8bfe\u8868", icon: "none" });
+            if (!createdCount && failCount) {
+              const firstError = failureDetails[0] && failureDetails[0].errorCode
+                ? failureDetails[0].errorCode
+                : "";
+              wx.showToast({ title: CREATE_ERROR_TEXT[firstError] || TEXT.weeklyFail, icon: "none" });
               return;
             }
-            wx.showToast({ title: "\u751f\u6210\u5931\u8d25", icon: "none" });
+            const failLines = this.formatCoachFailureLines(failureDetails);
+            const extraText = failCount ? `，失败 ${failCount} 位教练` : "";
+            const contentLines = [
+              `${TEXT.weeklyResultContent.replace("%s", createdCount).replace("%s", skippedCount)}${extraText}`,
+            ];
+            if (failLines.length) {
+              contentLines.push("", ...failLines.slice(0, 6));
+              if (failLines.length > 6) {
+                contentLines.push(`其余 ${failLines.length - 6} 位请稍后重试`);
+              }
+            }
+            wx.showModal({
+              title: TEXT.weeklyResultTitle,
+              content: contentLines.join("\n"),
+              showCancel: false,
+            });
           })
           .finally(() => {
             wx.hideLoading();
@@ -288,119 +614,5 @@ Page({
       },
     });
   },
-
-  loadSlots() {
-    if (!this.guardCoachAccess()) {
-      return Promise.resolve();
-    }
-    if (!this.initCloud()) {
-      this.setData({
-        slots: [],
-        loadError: "\u5f53\u524d\u4e0d\u652f\u6301\u4e91\u5f00\u53d1",
-      });
-      return Promise.resolve();
-    }
-
-    this.setData({
-      loading: true,
-      loadError: "",
-    });
-
-    return wx.cloud
-      .callFunction({
-        name: "quickstartFunctions",
-        data: {
-          type: "listCoachScheduleSlots",
-          coachId: this.getLocalCoachId(),
-        },
-      })
-      .then((res) => {
-        const result = res && res.result ? res.result : {};
-        if (!result.success) {
-          throw new Error(String(result.message || "list_coach_schedule_slots_failed"));
-        }
-        const slots = Array.isArray(result.slots) ? result.slots : [];
-        this.setData({
-          slots: slots.map((item) => this.mapSlot(item)),
-        });
-      })
-      .catch((error) => {
-        const msg = String((error && error.message) || "");
-        this.setData({
-          slots: [],
-          loadError: LOAD_ERROR_TEXT[msg] || "\u52a0\u8f7d\u8bfe\u8868\u5931\u8d25",
-        });
-      })
-      .finally(() => {
-        this.setData({ loading: false });
-      });
-  },
-
-  mapSlot(item) {
-    const safe = item || {};
-    const status = String(safe.status || "open").toLowerCase();
-    let statusText = "\u5df2\u5f00\u653e";
-    let statusClass = "open";
-    if (status === "cancelled") {
-      statusText = "\u5df2\u53d6\u6d88";
-      statusClass = "cancelled";
-    } else if (status === "closed") {
-      statusText = "\u5df2\u7ed3\u675f";
-      statusClass = "closed";
-    }
-    return {
-      id: String(safe.id || safe._id || "").trim(),
-      title: DEFAULT_TITLE,
-      date: String(safe.date || ""),
-      startTime: String(safe.startTime || ""),
-      endTime: String(safe.endTime || ""),
-      notes: String(safe.notes || ""),
-      bookedCount: Number(safe.bookedCount || 0),
-      statusText,
-      statusClass,
-      canCancel: status === "open",
-    };
-  },
-
-  onCancelSlot(e) {
-    if (!this.guardCoachAccess()) {
-      return;
-    }
-    const slotId = String(e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.id : "").trim();
-    if (!slotId) {
-      return;
-    }
-    wx.showModal({
-      title: "\u786e\u8ba4\u53d6\u6d88",
-      content: "\u53d6\u6d88\u540e\uff0c\u5df2\u7ea6\u5b66\u751f\u4f1a\u6536\u5230\u901a\u77e5\u3002",
-      success: (modalRes) => {
-        if (!modalRes.confirm) {
-          return;
-        }
-        wx.showLoading({ title: "\u53d6\u6d88\u4e2d...", mask: true });
-        wx.cloud
-          .callFunction({
-            name: "quickstartFunctions",
-            data: {
-              type: "cancelScheduleSlot",
-              slotId,
-            },
-          })
-          .then((res) => {
-            const result = res && res.result ? res.result : {};
-            if (!result.success) {
-              throw new Error(String(result.message || "cancel_schedule_slot_failed"));
-            }
-            wx.showToast({ title: "\u5df2\u53d6\u6d88", icon: "success" });
-            this.loadSlots();
-          })
-          .catch(() => {
-            wx.showToast({ title: "\u53d6\u6d88\u5931\u8d25", icon: "none" });
-          })
-          .finally(() => {
-            wx.hideLoading();
-          });
-      },
-    });
-  },
 });
+

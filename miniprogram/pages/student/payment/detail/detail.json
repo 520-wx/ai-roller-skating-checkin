@@ -1,6 +1,3 @@
 {
-  "navigationBarTitleText": "课程报名",
-  "usingComponents": {
-    "payment-enroll": "/components/payment-enroll/index"
-  }
+  "navigationBarTitleText": "商品详情"
 }

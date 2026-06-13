@@ -3,11 +3,11 @@
   bottom: 0;
   left: 0;
   right: 0;
-  height: 48px;
-  background: white;
+  height: 68px;
+  background: #ffffff;
   display: flex;
   padding-bottom: env(safe-area-inset-bottom);
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 -6px 20px rgba(31, 45, 42, 0.06);
   z-index: 999;
 }
 
@@ -17,7 +17,7 @@
   top: 0;
   right: 0;
   height: 1px;
-  background-color: rgba(0, 0, 0, 0.1);
+  background-color: rgba(31, 45, 42, 0.06);
   transform: scaleY(0.5);
 }
 
@@ -30,16 +30,17 @@
 }
 
 .tab-bar-icon {
-  width: 24px;
-  height: 24px;
-  margin-bottom: 2px;
+  width: 23px;
+  height: 23px;
+  margin-bottom: 4px;
 }
 
 .tab-bar-text {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
 }
 
 .tab-bar-item.active .tab-bar-text {
-  color: #1989fa;
+  color: #35c66b;
 }

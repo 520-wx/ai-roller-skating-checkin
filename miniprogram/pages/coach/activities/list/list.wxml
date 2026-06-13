@@ -1,41 +1,76 @@
-<view class="container">
-  <view class="header-card">
-    <input class="search-input" placeholder="{{i18n.searchPlaceholder}}" bindinput="bindSearchInput" />
-    <button class="publish-btn" bindtap="goPublish">+ {{i18n.addButton}}</button>
-  </view>
-
-  <view class="summary-card">
-    <text class="summary-title">{{i18n.summaryTitle}}</text>
-    <text class="summary-count">{{total}} {{i18n.summaryUnit}}</text>
-  </view>
-
-  <view class="filter-bar">
-    <picker bindchange="bindStatusChange" range="{{statusOptions}}" value="{{statusIndex}}">
-      <view class="filter-picker">{{statusOptions[statusIndex]}}</view>
-    </picker>
+<view class="mall-page">
+  <view class="search-row">
+    <view class="search-box">
+      <image class="search-icon" src="/images/icons/mall-search.svg" mode="aspectFit"></image>
+      <input
+        class="search-input"
+        placeholder="搜索商品"
+        placeholder-class="search-placeholder"
+        bindinput="bindSearchInput"
+      />
+    </view>
+    <view class="search-btn" bindtap="handleSearchTap">搜索</view>
+    <view class="cart-btn" wx:if="{{isAdmin}}" bindtap="goPublish">
+      <text class="publish-plus">+</text>
+    </view>
   </view>
 
   <view wx:if="{{loadError}}" class="error-tip">{{loadError}}</view>
 
-  <view class="activity-list">
-    <view wx:for="{{filteredActivities}}" wx:key="id" class="activity-item">
-      <image wx:if="{{item.imageUrl}}" class="activity-image" src="{{item.imageUrl}}" mode="aspectFill"></image>
-      <view class="activity-header">
-        <text class="activity-title">{{item.title}}</text>
-        <text class="activity-status status-{{item.statusKey}}">{{item.statusText}}</text>
-      </view>
-      <text class="activity-desc">{{item.description}}</text>
-      <view class="activity-meta">{{i18n.locationPrefix}}: {{item.location}}</view>
-      <view class="activity-meta">{{i18n.timePrefix}}: {{item.startAt}} - {{item.endAt}}</view>
-      <view class="activity-meta">{{i18n.capacityPrefix}}: {{item.capacityText}}</view>
+  <view class="promo-banner">
+    <image class="promo-bg" src="cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/mall-banner-bg.png" mode="aspectFill"></image>
+    <view class="promo-mask"></view>
+    <view class="promo-copy">
+      <text class="promo-title">专业装备</text>
+      <text class="promo-subtitle">助力成长</text>
+      <view class="promo-btn">立即选购吧</view>
+    </view>
+    <image class="promo-kid" src="cloud://cloud1-1g0419td698cd252.636c-cloud1-1g0419td698cd252-1410931851/images/mall-banner-kid.png" mode="aspectFit"></image>
+  </view>
+
+  <view class="category-grid">
+    <view
+      wx:for="{{categoryOptions}}"
+      wx:key="key"
+      class="category-item {{activeCategory === item.key ? 'active' : ''}}"
+      data-category="{{item.key}}"
+      bindtap="bindCategoryTap"
+    >
+      <image class="category-icon" src="{{item.icon}}" mode="aspectFit"></image>
+      <text class="category-label">{{item.label}}</text>
     </view>
   </view>
 
-  <view wx:if="{{!loading && filteredActivities.length === 0 && !loadError}}" class="empty-state">
-    <text class="empty-text">{{i18n.emptyText}}</text>
-    <text class="empty-tip">{{i18n.emptyTip}}</text>
+  <view class="section-header">
+    <text class="section-title">{{activeCategoryLabel || '热门推荐'}}</text>
+    <text class="section-more" bindtap="clearCategoryFilter">查看更多 ></text>
   </view>
 
-  <view wx:if="{{loading}}" class="loading-tip">{{i18n.loadingText}}</view>
-  <view wx:if="{{!loading && !hasMore && filteredActivities.length > 0}}" class="loading-tip">{{i18n.noMoreText}}</view>
+  <view class="goods-grid">
+    <view wx:for="{{activities}}" wx:key="id" class="goods-card" bindtap="openDetail" data-id="{{item.id}}">
+      <view class="goods-image-wrap">
+        <image
+          class="goods-image"
+          src="{{item.displayImageUrl || item.imageUrl}}"
+          mode="aspectFit"
+          data-id="{{item.id}}"
+          binderror="handleActivityImageError"
+        ></image>
+      </view>
+      <view class="goods-body">
+        <text class="goods-title">{{item.title}}</text>
+        <text class="goods-price">{{item.priceText}}</text>
+        <view wx:if="{{isAdmin}}" class="goods-admin-actions" catchtap="confirmDeleteActivity" data-id="{{item.id}}" data-image-ref="{{item.rawImageRef}}">
+          <text class="goods-delete-btn">删除</text>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view wx:if="{{!loading && activities.length === 0 && !loadError}}" class="empty-tip-row">
+    <text class="empty-tip">上架后会在这里显示</text>
+  </view>
+
 </view>
+
+<coach-tab-bar selected="mall" />

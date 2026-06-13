@@ -1,17 +1,29 @@
 <view class="container">
   <view class="form-card">
     <view class="form-item">
-      <text class="label">商品标题</text>
+      <text class="label">{{i18n.labelTitle}}</text>
       <input class="input" value="{{title}}" bindinput="bindTitleInput" placeholder="{{i18n.titlePlaceholder}}" maxlength="50" />
     </view>
 
     <view class="form-item">
-      <text class="label">商品描述</text>
+      <text class="label">{{i18n.labelDesc}}</text>
       <textarea class="textarea" value="{{description}}" bindinput="bindDescriptionInput" placeholder="{{i18n.descPlaceholder}}" maxlength="500" />
     </view>
 
     <view class="form-item">
-      <text class="label">上架时间</text>
+      <text class="label">{{i18n.labelCategory}}</text>
+      <picker mode="selector" range="{{categoryOptions}}" range-key="label" value="{{categoryIndex}}" bindchange="bindCategoryChange" class="picker">
+        <view class="picker-inner">{{categoryOptions[categoryIndex].label}}</view>
+      </picker>
+    </view>
+
+    <view class="form-item">
+      <text class="label">{{i18n.labelPrice}}</text>
+      <input class="input" type="number" value="{{price}}" bindinput="bindPriceInput" placeholder="{{i18n.pricePlaceholder}}" />
+    </view>
+
+    <view class="form-item">
+      <text class="label">{{i18n.labelStart}}</text>
       <view class="datetime-row">
         <picker mode="date" value="{{startDate}}" bindchange="bindStartDateChange" class="picker">
           <view class="picker-inner">{{startDate}}</view>
@@ -23,7 +35,7 @@
     </view>
 
     <view class="form-item">
-      <text class="label">下架时间</text>
+      <text class="label">{{i18n.labelEnd}}</text>
       <view class="datetime-row">
         <picker mode="date" value="{{endDate}}" bindchange="bindEndDateChange" class="picker">
           <view class="picker-inner">{{endDate}}</view>
@@ -35,7 +47,7 @@
     </view>
 
     <view class="form-item">
-      <text class="label">开售时间</text>
+      <text class="label">{{i18n.labelDeadline}}</text>
       <view class="datetime-row">
         <picker mode="date" value="{{deadlineDate}}" bindchange="bindDeadlineDateChange" class="picker">
           <view class="picker-inner">{{deadlineDate}}</view>
@@ -47,8 +59,8 @@
     </view>
 
     <view class="form-item">
-      <text class="label">库存（留空或0为不限）</text>
-      <input class="input" type="number" value="{{maxParticipants}}" bindinput="bindMaxParticipantsInput" placeholder="例如：50" />
+      <text class="label">{{i18n.labelStock}}</text>
+      <input class="input" type="number" value="{{maxParticipants}}" bindinput="bindMaxParticipantsInput" placeholder="{{i18n.stockPlaceholder}}" />
     </view>
 
     <view class="form-item">
@@ -58,7 +70,7 @@
         <button wx:if="{{imageTempPath}}" class="remove-image-btn" bindtap="removeImage">{{i18n.removeImage}}</button>
       </view>
       <view wx:if="{{imageTempPath}}" class="image-preview-wrap" bindtap="previewImage">
-        <image class="image-preview" src="{{imageTempPath}}" mode="aspectFill"></image>
+        <image class="image-preview" src="{{imageTempPath}}" mode="aspectFill" binderror="handleImagePreviewError"></image>
       </view>
     </view>
   </view>

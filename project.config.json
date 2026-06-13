@@ -15,21 +15,21 @@
     "showShadowRootInWxmlPanel": true,
     "scopeDataCheck": false,
     "uglifyFileName": false,
-    "checkInvalidKey": true,
-    "checkSiteMap": true,
-    "uploadWithSourceMap": true,
+    "checkInvalidKey": false,
+    "checkSiteMap": false,
+    "uploadWithSourceMap": false,
     "compileHotReLoad": false,
-    "useMultiFrameRuntime": true,
-    "useApiHook": true,
-    "useApiHostProcess": true,
+    "useMultiFrameRuntime": false,
+    "useApiHook": false,
+    "useApiHostProcess": false,
     "babelSetting": {
       "ignore": [],
       "disablePlugins": [],
       "outputPath": ""
     },
     "enableEngineNative": false,
-    "useIsolateContext": true,
-    "useCompilerModule": true,
+    "useIsolateContext": false,
+    "useCompilerModule": false,
     "userConfirmedUseCompilerModuleSwitch": false,
     "userConfirmedBundleSwitch": false,
     "packNpmManually": false,
@@ -44,9 +44,9 @@
     "swc": false,
     "disableSWC": true
   },
-  "appid": "wx04799446af5a7800",
+  "appid": "wxc0574dabc9efaf0f",
   "projectname": "quickstart-wx-cloud",
-  "libVersion": "2.20.1",
+  "libVersion": "2.32.3",
   "cloudfunctionTemplateRoot": "cloudfunctionTemplate/",
   "condition": {
     "search": {
@@ -65,8 +65,8 @@
       "list": [
         {
           "id": -1,
-          "name": "db guide",
-          "pathName": "pages/databaseGuide/databaseGuide"
+          "name": "login",
+          "pathName": "pages/login/login"
         }
       ]
     }
@@ -74,7 +74,60 @@
   "compileType": "miniprogram",
   "srcMiniprogramRoot": "miniprogram/",
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      {
+        "value": "miniprogram/pages/example",
+        "type": "folder"
+      },
+      {
+        "value": "miniprogram/pages/index",
+        "type": "folder"
+      },
+      {
+        "value": "miniprogram/images/ai_example1.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/ai_example2.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/cloud_dev.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/create_cbr.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/create_cbrf.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/create_env.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/database.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/database_add.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/env-select.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/function_deploy.png",
+        "type": "file"
+      },
+      {
+        "value": "miniprogram/images/scf-enter.png",
+        "type": "file"
+      }
+    ],
     "include": []
   },
   "editorSetting": {

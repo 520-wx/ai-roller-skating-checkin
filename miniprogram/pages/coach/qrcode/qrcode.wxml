@@ -1,0 +1,21 @@
+<view class="page">
+  <view class="card">
+    <view class="title">教练专属入口</view>
+    <view class="desc">学员微信扫码后，登录即进入教练端</view>
+
+    <view wx:if="{{loading}}" class="loading-box">
+      <view class="loading-spinner"></view>
+      <text>正在生成小程序码...</text>
+    </view>
+
+    <block wx:elif="{{qrBase64}}">
+      <image class="qr-image" src="data:image/png;base64,{{qrBase64}}" mode="aspectFit" show-menu-by-longpress="{{true}}" />
+      <button class="btn primary" bindtap="onTapSaveQR">保存到相册</button>
+    </block>
+
+    <block wx:elif="{{errorMsg}}">
+      <view class="error">{{errorMsg}}</view>
+      <button class="btn secondary" bindtap="onRetry">重新生成</button>
+    </block>
+  </view>
+</view>

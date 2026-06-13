@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>轮滑训练打卡 - 本地样式预览</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #eef2f7;
+      color: #1f2937;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+
+    .workspace {
+      width: min(100%, 980px);
+      padding: 24px;
+      display: grid;
+      grid-template-columns: 190px minmax(0, 390px);
+      gap: 24px;
+      align-items: start;
+      justify-content: center;
+    }
+
+    .side {
+      background: #ffffff;
+      border: 1px solid #dfe7f1;
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.08);
+    }
+
+    .side-title {
+      margin: 0 0 12px;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .tabs {
+      display: grid;
+      gap: 8px;
+    }
+
+    .tab {
+      width: 100%;
+      border: 1px solid #dbeafe;
+      background: #f8fbff;
+      color: #1f2937;
+      border-radius: 8px;
+      min-height: 40px;
+      padding: 0 12px;
+      font-size: 14px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .tab.active {
+      background: #1989fa;
+      border-color: #1989fa;
+      color: #fff;
+      font-weight: 700;
+    }
+
+    .note {
+      margin: 14px 0 0;
+      color: #64748b;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .phone {
+      width: 390px;
+      height: 844px;
+      overflow: hidden;
+      border: 10px solid #111827;
+      border-radius: 34px;
+      background: #f5f5f5;
+      box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+      position: relative;
+    }
+
+    .statusbar {
+      height: 38px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 22px;
+      background: #f6f6f6;
+      font-size: 13px;
+      font-weight: 700;
+      color: #111827;
+    }
+
+    .nav {
+      height: 44px;
+      display: grid;
+      place-items: center;
+      background: #f6f6f6;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .screen {
+      display: none;
+      height: calc(100% - 82px);
+      overflow: auto;
+    }
+
+    .screen.active {
+      display: block;
+    }
+
+    .login-page {
+      min-height: 100%;
+      padding: 24px 24px 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      background: linear-gradient(180deg, #eaf8ff 0%, #ffffff 100%);
+    }
+
+    .login-illustration-wrap {
+      width: 100%;
+      height: 235px;
+      margin-top: 0;
+      border-radius: 14px;
+      background: #eafbf2;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .login-illustration {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .login-illustration-fade {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 64px;
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #ffffff 100%);
+      pointer-events: none;
+    }
+
+    .logo {
+      margin-top: 22px;
+      margin-bottom: 6px;
+      font-size: 30px;
+      font-weight: 800;
+      color: #1f2d2a;
+    }
+
+    .logo-ai-preview {
+      color: #32b768;
+    }
+
+    .login-subtitle {
+      margin-bottom: 17px;
+      color: #8a8a8a;
+      font-size: 15px;
+    }
+
+    .login-form {
+      width: 100%;
+    }
+
+    .input {
+      width: 100%;
+      height: 52px;
+      margin-bottom: 15px;
+      padding: 0 12px;
+      border: 1px solid #ddd;
+      border: 1px solid #eef0f2;
+      border-radius: 16px;
+      background: #fff;
+      font-size: 14px;
+      color: #94a3b8;
+      display: flex;
+      align-items: center;
+    }
+
+    .btn {
+      width: 100%;
+      min-height: 54px;
+      border: 0;
+      border-radius: 999px;
+      color: #fff;
+      font-size: 14px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+    }
+
+    .btn.primary {
+      background: #32b768;
+      margin-top: 18px;
+      margin-bottom: 0;
+      font-size: 16px;
+      box-shadow: 0 8px 18px rgba(50, 183, 104, 0.25);
+    }
+
+    .wechat-preview-section {
+      width: 100%;
+      margin-top: 23px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .preview-divider {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #9a9a9a;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .preview-divider::before,
+    .preview-divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: #edf1f4;
+    }
+
+    .wechat-circle-preview {
+      width: 52px;
+      height: 52px;
+      margin-top: 14px;
+      border-radius: 50%;
+      background: #fff;
+      display: grid;
+      place-items: center;
+      color: #32b768;
+      font-weight: 800;
+      font-size: 21px;
+      box-shadow: 0 4px 12px rgba(31, 45, 42, 0.10);
+    }
+
+    .wechat-circle-preview img {
+      width: 29px;
+      height: 29px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .preview-agreement {
+      margin-top: auto;
+      width: 260px;
+      padding-top: 21px;
+      display: flex;
+      gap: 6px;
+      color: #728073;
+      font-size: 11px;
+      line-height: 1.45;
+      align-items: flex-start;
+    }
+
+    .preview-check {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #32b768;
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .preview-link {
+      color: #32b768;
+      font-weight: 700;
+    }
+
+    .student-page {
+      min-height: 100%;
+      padding: 12px;
+      background: linear-gradient(180deg, #eaf4ff 0%, #f6f8fc 110px, #f5f5f5 100%);
+    }
+
+    .hero-card {
+      margin-bottom: 12px;
+      border-radius: 12px;
+      padding: 24px 12px;
+      text-align: center;
+      color: #fff;
+      background: linear-gradient(135deg, #1f8fff, #3a7bff);
+      box-shadow: 0 5px 14px rgba(31, 143, 255, 0.24);
+    }
+
+    .hero-title {
+      display: block;
+      font-size: 25px;
+      font-weight: 800;
+    }
+
+    .hero-subtitle {
+      display: block;
+      margin-top: 5px;
+      font-size: 12px;
+      opacity: 0.92;
+    }
+
+    .panel {
+      margin-bottom: 12px;
+      padding: 15px;
+      border-radius: 12px;
+      background: #fff;
+      box-shadow: 0 3px 9px rgba(0, 0, 0, 0.06);
+    }
+
+    .panel-title {
+      display: block;
+      margin-bottom: 12px;
+      text-align: center;
+      font-size: 18px;
+      font-weight: 800;
+      color: #222;
+    }
+
+    .action-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .action-item {
+      min-height: 89px;
+      padding: 12px 9px;
+      border: 1px solid #e8effa;
+      border-radius: 9px;
+      background: #f8fbff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+
+    .action-icon {
+      font-size: 29px;
+      line-height: 1;
+      margin-bottom: 6px;
+    }
+
+    .preview-icon-img {
+      width: 32px;
+      height: 32px;
+      object-fit: contain;
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    .preview-icon-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .preview-icon-wrap .preview-icon-img {
+      margin-bottom: 6px;
+    }
+
+    .action-label {
+      font-size: 15px;
+      font-weight: 700;
+      color: #233043;
+    }
+
+    .badge {
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: #ff3b30;
+      color: #fff;
+      font-size: 11px;
+      display: inline-grid;
+      place-items: center;
+      margin-left: 4px;
+      vertical-align: top;
+    }
+
+    .booking-panel {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: linear-gradient(135deg, #eff6ff 0%, #f8fbff 100%);
+      border: 1px solid #dbeafe;
+    }
+
+    .booking-title-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .booking-title {
+      font-size: 17px;
+      font-weight: 800;
+      color: #1d4ed8;
+    }
+
+    .lesson-tag {
+      padding: 2px 6px;
+      border: 1px solid #86efac;
+      border-radius: 999px;
+      background: #dcfce7;
+      color: #065f46;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .booking-subtitle {
+      display: block;
+      margin-top: 4px;
+      color: #475569;
+      font-size: 12px;
+    }
+
+    .booking-side {
+      min-width: 60px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      background: #dbeafe;
+      text-align: center;
+    }
+
+    .booking-count {
+      display: block;
+      color: #1e3a8a;
+      font-size: 19px;
+      font-weight: 800;
+      line-height: 1;
+    }
+
+    .booking-count-label {
+      display: block;
+      margin-top: 4px;
+      color: #1d4ed8;
+      font-size: 11px;
+    }
+
+    .training-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 9px;
+    }
+
+    .section-title {
+      position: relative;
+      padding-left: 10px;
+      font-size: 17px;
+      font-weight: 800;
+      color: #333;
+    }
+
+    .section-title::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 50%;
+      width: 5px;
+      height: 18px;
+      border-radius: 2px;
+      background: #1989fa;
+      transform: translateY(-50%);
+    }
+
+    .more {
+      color: #1989fa;
+      font-size: 13px;
+    }
+
+    .training-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 17px 0;
+      border-bottom: 1px solid #f0f0f0;
+    }
+
+    .training-item:last-child {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+
+    .training-date {
+      color: #2563eb;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .training-time {
+      margin-left: 6px;
+      color: #1f2937;
+      font-size: 16px;
+      font-weight: 800;
+    }
+
+    .status {
+      min-width: 48px;
+      padding: 4px 7px;
+      border: 1px solid #86efac;
+      border-radius: 999px;
+      background: #d1fae5;
+      color: #065f46;
+      font-size: 10px;
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    .coach-page {
+      min-height: 100%;
+      padding: 5px 6px 6px;
+      background: #f5f5f5;
+    }
+
+    .profile-section {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 4px 0 2px;
+    }
+
+    .avatar {
+      width: 58px;
+      height: 58px;
+      border-radius: 50%;
+      overflow: hidden;
+      border: 2px solid #f0f0f0;
+      background: #fff;
+      display: grid;
+      place-items: center;
+      font-size: 28px;
+    }
+
+    .name {
+      margin-top: 4px;
+      font-size: 15px;
+      font-weight: 800;
+    }
+
+    .tags {
+      margin-top: 4px;
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+
+    .tag {
+      padding: 2px 6px;
+      border-radius: 7px;
+      background: #f0f0f0;
+      color: #666;
+      font-size: 10px;
+    }
+
+    .tag.level {
+      background: #dff6e8;
+      color: #0f5a2c;
+    }
+
+    .cheer {
+      margin-top: 4px;
+      color: #666;
+      font-size: 10px;
+    }
+
+    .stats {
+      display: flex;
+      gap: 5px;
+      margin: 8px 0;
+    }
+
+    .stat-card {
+      flex: 1;
+      padding: 7px 0;
+      border-radius: 7px;
+      background: #fff;
+      text-align: center;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+    }
+
+    .stat-value {
+      display: block;
+      color: #1989fa;
+      font-size: 19px;
+      font-weight: 800;
+    }
+
+    .stat-label {
+      display: block;
+      margin-top: 3px;
+      color: #666;
+      font-size: 11px;
+    }
+
+    .action-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .coach-card {
+      min-height: 74px;
+      padding: 8px 4px;
+      border-radius: 7px;
+      background: #fff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      text-align: center;
+    }
+
+    .coach-icon {
+      margin-bottom: 5px;
+      font-size: 24px;
+      line-height: 1;
+    }
+
+    .coach-text {
+      color: #333;
+      font-size: 12px;
+      line-height: 1.25;
+    }
+
+    .coach-subtext {
+      margin-top: 3px;
+      color: #16a34a;
+      font-size: 10px;
+    }
+
+    .coach-training {
+      margin-top: 8px;
+      padding: 11px;
+      min-height: 140px;
+      border-radius: 7px;
+      background: #fff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+    }
+
+    .coach-training .training-item {
+      padding: 10px 0;
+    }
+
+    .coach-training .training-date {
+      color: #16a34a;
+      font-size: 13px;
+    }
+
+    .coach-training .training-time {
+      font-size: 14px;
+    }
+
+    .admin-page {
+      min-height: 100%;
+      padding: 6px;
+      background: #f5f5f5;
+    }
+
+    .admin-hero {
+      margin-bottom: 7px;
+      border-radius: 9px;
+      padding: 16px 12px;
+      background: linear-gradient(135deg, #1d7df2 0%, #38b6ff 100%);
+      color: #fff;
+    }
+
+    .admin-title {
+      display: block;
+      font-size: 18px;
+      font-weight: 800;
+    }
+
+    .admin-subtitle {
+      display: block;
+      margin-top: 5px;
+      font-size: 12px;
+      opacity: 0.92;
+    }
+
+    .admin-list {
+      display: grid;
+      gap: 7px;
+    }
+
+    .admin-card {
+      padding: 12px 10px;
+      border-radius: 8px;
+      background: #fff;
+      box-shadow: 0 2px 7px rgba(0, 0, 0, 0.06);
+    }
+
+    .admin-icon {
+      font-size: 21px;
+      line-height: 1;
+    }
+
+    .admin-card-title {
+      display: block;
+      margin-top: 4px;
+      color: #1f2937;
+      font-size: 15px;
+      font-weight: 800;
+    }
+
+    .admin-desc {
+      display: block;
+      margin-top: 4px;
+      color: #64748b;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    @media (max-width: 760px) {
+      body {
+        display: block;
+      }
+
+      .workspace {
+        width: 100%;
+        padding: 12px;
+        grid-template-columns: 1fr;
+        justify-items: center;
+      }
+
+      .side {
+        width: min(100%, 390px);
+      }
+
+      .tabs {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .phone {
+        width: min(100%, 390px);
+        height: min(844px, calc(100vh - 190px));
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="workspace">
+    <aside class="side">
+      <h1 class="side-title">本地样式预览</h1>
+      <div class="tabs" aria-label="页面切换">
+        <button class="tab active" data-screen="login">登录页</button>
+        <button class="tab" data-screen="student">学生首页</button>
+        <button class="tab" data-screen="coach">教练首页</button>
+        <button class="tab" data-screen="admin">管理员首页</button>
+      </div>
+      <p class="note">这是静态预览，用来查看布局、颜色、间距和卡片样式；微信 API、云函数、登录和蓝牙功能不会在浏览器里运行。</p>
+    </aside>
+
+    <section class="phone" aria-label="手机预览">
+      <div class="statusbar">
+        <span>10:40</span>
+        <span>5G 100%</span>
+      </div>
+      <div class="nav">轮滑训练打卡</div>
+
+      <section class="screen active" id="login">
+        <div class="login-page">
+          <div class="login-illustration-wrap">
+            <img class="login-illustration" src="../miniprogram/images/login-skating-child.png" alt="">
+            <div class="login-illustration-fade"></div>
+          </div>
+          <div class="logo"><span class="logo-ai-preview">AI</span>上轮滑</div>
+          <div class="login-subtitle">快乐学习轮滑</div>
+          <div class="login-form">
+            <div class="input">请输入手机号</div>
+            <div class="input">请输入密码</div>
+            <div class="btn primary">登录</div>
+          </div>
+          <div class="wechat-preview-section">
+            <div class="preview-divider">其他登录方式</div>
+            <div class="wechat-circle-preview"><img src="../miniprogram/images/wechat-login.png" alt=""></div>
+          </div>
+          <div class="preview-agreement">
+            <span class="preview-check">✓</span>
+            <span>我已阅读并同意 <span class="preview-link">《用户协议》</span> 和 <span class="preview-link">《隐私政策》</span></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen" id="student">
+        <div class="student-page">
+          <div class="hero-card">
+            <span class="hero-title">AI 上轮滑</span>
+            <span class="hero-subtitle">坚持训练，今天也在进步</span>
+          </div>
+
+          <div class="panel">
+            <span class="panel-title">快捷入口</span>
+            <div class="action-list">
+              <div class="action-item">
+                <img class="preview-icon-img" src="../miniprogram/images/icons/student-report.png" alt="">
+                <div class="action-label">训练报告</div>
+              </div>
+              <div class="action-item">
+                <div class="preview-icon-wrap">
+                  <img class="preview-icon-img" src="../miniprogram/images/icons/student-notification.png" alt="">
+                  <span class="badge">3</span>
+                </div>
+                <div class="action-label">消息通知</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel booking-panel">
+            <div>
+              <div class="booking-title-row">
+                <span class="booking-title">课程预约</span>
+                <span class="lesson-tag">剩余 8 / 总 12</span>
+              </div>
+              <span class="booking-subtitle">明天 18:30 基础滑行训练</span>
+            </div>
+            <div class="booking-side">
+              <span class="booking-count">4</span>
+              <span class="booking-count-label">可预约</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="training-header">
+              <span class="section-title">近期课表</span>
+              <span class="more">查看全部 &gt;</span>
+            </div>
+            <div class="training-item">
+              <div><span class="training-date">04-26</span><span class="training-time">18:30</span></div>
+              <span class="status">待上课</span>
+            </div>
+            <div class="training-item">
+              <div><span class="training-date">04-28</span><span class="training-time">19:00</span></div>
+              <span class="status">已预约</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen" id="coach">
+        <div class="coach-page">
+          <div class="profile-section">
+            <div class="avatar">👤</div>
+            <div class="name">王教练</div>
+            <div class="tags">
+              <span class="tag">教练</span>
+              <span class="tag level">高级教练</span>
+            </div>
+            <div class="cheer">带学生稳定训练，持续进步</div>
+          </div>
+
+          <div class="stats">
+            <div class="stat-card">
+              <span class="stat-value">26</span>
+              <span class="stat-label">我的学生</span>
+            </div>
+          </div>
+
+          <div class="action-grid">
+            <div class="coach-card"><span class="coach-icon">👥</span><span class="coach-text">学生管理</span></div>
+            <div class="coach-card"><span class="coach-icon">💬</span><span class="coach-text">社区管理</span></div>
+            <div class="coach-card"><span class="coach-icon">📅</span><span class="coach-text">活动列表</span></div>
+            <div class="coach-card"><span class="coach-icon">📝</span><span class="coach-text">课程预约</span></div>
+            <div class="coach-card"><span class="coach-icon">📌</span><span class="coach-text">我的预约</span><span class="coach-subtext">待确认 2</span></div>
+            <div class="coach-card"><span class="coach-icon">➕</span><span class="coach-text">发布课程</span></div>
+            <div class="coach-card"><span class="coach-icon">📡</span><span class="coach-text">传感器调试</span></div>
+            <div class="coach-card"><span class="coach-icon">📈</span><span class="coach-text">训练报告</span></div>
+            <div class="coach-card"><span class="coach-icon">🔔</span><span class="coach-text">消息通知</span></div>
+          </div>
+
+          <div class="coach-training">
+            <div class="training-header">
+              <span class="section-title">近期课表</span>
+              <span class="more">查看全部 &gt;</span>
+            </div>
+            <div class="training-item">
+              <div><span class="training-date">04-26</span><span class="training-time">基础班</span></div>
+              <span class="status">进行中</span>
+            </div>
+            <div class="training-item">
+              <div><span class="training-date">04-27</span><span class="training-time">提高班</span></div>
+              <span class="status">待开始</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="screen" id="admin">
+        <div class="admin-page">
+          <div class="admin-hero">
+            <span class="admin-title">管理员工作台</span>
+            <span class="admin-subtitle">管理课程、预约、活动和权限</span>
+          </div>
+          <div class="admin-list">
+            <div class="admin-card">
+              <div class="admin-icon">➕</div>
+              <span class="admin-card-title">发布课程</span>
+              <span class="admin-desc">创建课程安排，设置时间、名额和训练内容。</span>
+            </div>
+            <div class="admin-card">
+              <div class="admin-icon">📝</div>
+              <span class="admin-card-title">预约管理</span>
+              <span class="admin-desc">查看学生报名状态，处理确认和课程变更。</span>
+            </div>
+            <div class="admin-card">
+              <div class="admin-icon">📣</div>
+              <span class="admin-card-title">活动管理</span>
+              <span class="admin-desc">维护训练营、公开课和社区活动内容。</span>
+            </div>
+            <div class="admin-card">
+              <div class="admin-icon">🔐</div>
+              <span class="admin-card-title">权限管理</span>
+              <span class="admin-desc">配置教练与管理员访问权限。</span>
+            </div>
+            <div class="admin-card">
+              <div class="admin-icon">📡</div>
+              <span class="admin-card-title">传感器调试</span>
+              <span class="admin-desc">查看设备采集状态和 AI 动作分析数据。</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script>
+    const tabs = Array.from(document.querySelectorAll(".tab"));
+    const screens = Array.from(document.querySelectorAll(".screen"));
+
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const target = tab.dataset.screen;
+        tabs.forEach((item) => item.classList.toggle("active", item === tab));
+        screens.forEach((screen) => screen.classList.toggle("active", screen.id === target));
+      });
+    });
+  </script>
+</body>
+</html>

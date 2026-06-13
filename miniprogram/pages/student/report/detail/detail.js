@@ -12,6 +12,12 @@ Page({
     this.loadReportDetail();
   },
 
+  onPullDownRefresh() {
+    this.loadReportDetail().finally(() => {
+      wx.stopPullDownRefresh();
+    });
+  },
+
   initCloud() {
     if (!wx.cloud) {
       return false;
@@ -54,8 +60,19 @@ Page({
     if (!num) {
       return "";
     }
-    const iconCount = Math.min(8, num);
-    return "🌸".repeat(iconCount);
+    return "🌸".repeat(Math.min(8, num));
+  },
+
+  pickCourseTime(report) {
+    const safe = report && typeof report === "object" ? report : {};
+    return String(
+      safe.scheduleTime
+      || safe.classTime
+      || safe.trainingTime
+      || safe.trainingDate
+      || safe.lessonTime
+      || ""
+    ).trim();
   },
 
   loadReportDetail() {
@@ -64,7 +81,7 @@ Page({
         report: null,
         loadError: "报告ID缺失",
       });
-      return;
+      return Promise.resolve();
     }
 
     if (!this.initCloud()) {
@@ -72,7 +89,7 @@ Page({
         report: null,
         loadError: "当前基础库不支持云开发",
       });
-      return;
+      return Promise.resolve();
     }
 
     this.setData({
@@ -80,14 +97,15 @@ Page({
       loadError: "",
     });
 
-    wx.cloud
-      .callFunction({
-        name: "quickstartFunctions",
-        data: {
-          type: "getTrainingReportDetail",
-          reportId: this.data.reportId,
-        },
-      })
+    return wx.cloud.callFunction({
+      name: "quickstartFunctions",
+      data: {
+        type: "getTrainingReportDetail",
+        reportId: this.data.reportId,
+        forceStudentView: true,
+        expectedRole: "student",
+      },
+    })
       .then((res) => {
         const result = res && res.result ? res.result : {};
         if (!result.success) {
@@ -96,15 +114,20 @@ Page({
 
         const report = result.report || {};
         const studentFlowerCount = Number(report.studentFlowerCount || 0);
+        const createdAtText = this.normalizeDate(report.createdAt || report.updatedAt);
+        const courseTime = this.pickCourseTime(report) || createdAtText || "待教练补充";
         this.setData({
           report: {
-            title: report.title || "训练总反馈",
+            title: report.title || "训练总结反馈",
             content: report.content || "",
             coachName: report.coachName || "教练",
             studentCount: Number(report.studentCount || 0),
             studentFlowerCount,
             flowerIcons: this.buildFlowerIcons(studentFlowerCount),
-            createdAtText: this.normalizeDate(report.createdAt || report.updatedAt),
+            createdAtText,
+            courseTime,
+            coachComment: String(report.coachComment || report.content || "").trim(),
+            flowerText: `${studentFlowerCount}朵`,
           },
         });
       })

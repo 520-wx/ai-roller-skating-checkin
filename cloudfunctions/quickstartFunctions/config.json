@@ -2,7 +2,9 @@
   "permissions": {
     "openapi": [
       "wxacode.get",
-      "subscribeMessage.send"
+      "subscribeMessage.send",
+      "security.msgSecCheck",
+      "security.imgSecCheck"
     ]
   }
 }

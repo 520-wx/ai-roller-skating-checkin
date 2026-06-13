@@ -1,0 +1,11 @@
+{
+  "action_labels": {
+    "0": "Standing still",
+    "1": "Smooth gliding",
+    "2": "One-foot gliding",
+    "3": "T-stop",
+    "4": "Fall",
+    "5": "Acceleration"
+  },
+  "standard_positive_label": 1
+}

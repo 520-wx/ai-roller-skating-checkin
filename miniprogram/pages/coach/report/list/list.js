@@ -1,4 +1,4 @@
-const USER_COLLECTION = "users";
+﻿const USER_COLLECTION = "users";
 const MAX_COACH_ALIAS_SIZE = 20;
 const MAX_STUDENTS_PER_COACH = 500;
 
@@ -59,8 +59,6 @@ Page({
     const rawIds = [
       localUserInfo.id,
       localUserInfo._id,
-      wx.getStorageSync("coachId"),
-      wx.getStorageSync("legacyCoachId"),
     ];
     const idSet = new Set();
     rawIds.forEach((item) => {
@@ -212,12 +210,41 @@ Page({
   normalizeStudent(item) {
     const safe = item || {};
     const fallbackId = `${String(safe.phone || "").trim()}_${String(safe.name || safe.nickName || "").trim()}`;
+    const hasCanReceiveFlower = Object.prototype.hasOwnProperty.call(safe, "canReceiveFlower");
+    const hasCompletedLessonCount = Object.prototype.hasOwnProperty.call(safe, "completedLessonCount");
+    const hasLessonPackage = Object.prototype.hasOwnProperty.call(safe, "hasLessonPackage")
+      ? safe.hasLessonPackage !== false
+      : true;
+    const flowerDisabledReasonRaw = String(safe.flowerDisabledReason || "").trim();
+    const completedLessonCount = Math.max(0, Number(safe.completedLessonCount || 0));
+    let canReceiveFlower = true;
+    if (hasCanReceiveFlower) {
+      canReceiveFlower = safe.canReceiveFlower !== false;
+    } else if (hasCompletedLessonCount) {
+      canReceiveFlower = completedLessonCount > 0;
+    }
+    let flowerDisabledReason = flowerDisabledReasonRaw;
+    if (!canReceiveFlower && !flowerDisabledReason) {
+      flowerDisabledReason = hasLessonPackage ? "no_completed_lesson" : "lesson_package_not_configured";
+    }
+    const flowerDisabledText = !canReceiveFlower
+      ? (flowerDisabledReason === "lesson_package_not_configured" ? "未设置课时" : "未上课")
+      : "";
     return {
       id: String(safe._id || safe.id || safe.openid || fallbackId).trim(),
       name: String(safe.name || safe.nickName || "学员").trim() || "学员",
+      completedLessonCount,
+      canReceiveFlower,
+      flowerDisabledReason,
+      flowerDisabledText,
       flowerCount: 0,
       flowerInputText: "0",
     };
+  },
+
+  canStudentReceiveFlower(student) {
+    const safe = student || {};
+    return safe.canReceiveFlower !== false;
   },
 
   onTitleInput(e) {
@@ -277,6 +304,13 @@ Page({
       if (item.id !== targetId) {
         return item;
       }
+      if (!this.canStudentReceiveFlower(item)) {
+        return {
+          ...item,
+          flowerCount: 0,
+          flowerInputText: "0",
+        };
+      }
       return {
         ...item,
         flowerInputText: nextText,
@@ -294,6 +328,13 @@ Page({
     const students = (this.data.students || []).map((item) => {
       if (item.id !== targetId) {
         return item;
+      }
+      if (!this.canStudentReceiveFlower(item)) {
+        return {
+          ...item,
+          flowerCount: 0,
+          flowerInputText: "0",
+        };
       }
       return {
         ...item,
@@ -403,6 +444,10 @@ Page({
           _id: item.id,
           name: item.name,
           coachId: item.coachId,
+          completedLessonCount: Number(item && item.completedLessonCount ? item.completedLessonCount : 0),
+          canReceiveFlower: item && Object.prototype.hasOwnProperty.call(item, "canReceiveFlower")
+            ? item.canReceiveFlower !== false
+            : true,
         }));
         applyStudents(docs, [], effectiveCoachId);
       })
@@ -423,10 +468,21 @@ Page({
       });
   },
   buildStudentFlowersPayload() {
-    return (this.data.students || []).map((item) => ({
-      studentId: String(item.id || "").trim(),
-      flowerCount: this.normalizeFlowerCount(item.flowerCount),
-    }));
+    return (this.data.students || []).map((item) => {
+      const studentId = String(item && item.id ? item.id : "").trim();
+      const canReceiveFlower = this.canStudentReceiveFlower(item);
+      const inputText = String(item && item.flowerInputText ? item.flowerInputText : "").trim();
+      const parsedByInput = this.parseFlowerInput(inputText);
+      const fallbackCount = this.normalizeFlowerCount(item && item.flowerCount ? item.flowerCount : 0);
+      return {
+        studentId,
+        studentName: String(item && item.name ? item.name : "").trim(),
+        // Do not rely on blur event. Always parse latest input text when publishing.
+        flowerCount: canReceiveFlower
+          ? this.normalizeFlowerCount(inputText ? parsedByInput : fallbackCount)
+          : 0,
+      };
+    });
   },
 
   publishReport() {
@@ -451,8 +507,10 @@ Page({
     const localUserInfo = this.getLocalUserInfo();
     const localCoachId = String(localUserInfo.id || localUserInfo._id || "").trim();
     const effectiveCoachId = String(this.data.effectiveCoachId || localCoachId).trim();
+    const coachIds = this.resolveCoachSeedIds();
     const publisherName = String(localUserInfo.name || localUserInfo.nickName || "").trim();
     const publisherLevel = String(localUserInfo.level || "").trim();
+    const studentFlowers = this.buildStudentFlowersPayload();
 
     wx.cloud
       .callFunction({
@@ -462,15 +520,18 @@ Page({
           title,
           content,
           coachId: effectiveCoachId,
+          coachIds,
           publisherName,
           publisherLevel,
-          studentFlowers: this.buildStudentFlowersPayload(),
+          studentFlowers,
         },
       })
       .then((res) => {
         const result = res && res.result ? res.result : {};
         if (!result.success) {
-          throw new Error(result.message || "publish_training_report_failed");
+          const err = new Error(result.message || "publish_training_report_failed");
+          err.detail = result;
+          throw err;
         }
 
         const studentCount = Number(result.studentCount || 0);
@@ -485,7 +546,7 @@ Page({
           })),
         });
         wx.showToast({
-          title: `已发给${studentCount}人 🌸${totalFlowerCount}`,
+          title: `已发布给${studentCount}人，发放${totalFlowerCount}朵小红花`,
           icon: "success",
         });
         this.loadReports();
@@ -493,6 +554,22 @@ Page({
       .catch((error) => {
         console.error("publish training report failed:", error);
         const msg = String((error && error.message) || "");
+        const detail = error && error.detail ? error.detail : {};
+        if (msg.includes("flower_requires_completed_lesson")) {
+          const invalidStudents = Array.isArray(detail.invalidStudents) ? detail.invalidStudents : [];
+          const first = invalidStudents[0] && typeof invalidStudents[0] === "object" ? invalidStudents[0] : {};
+          const firstName = String(first.studentName || "").trim();
+          const firstReason = String(first.reason || "").trim();
+          let tip = "仅已上课且已设置课时的学员可发小红花";
+          if (firstName) {
+            tip = firstReason === "lesson_package_not_configured"
+              ? `${firstName}未设置课时，不能发花`
+              : `${firstName}未上课，不能发花`;
+          }
+          wx.showToast({ title: tip, icon: "none" });
+          this.loadStudents();
+          return;
+        }
         if (msg.includes("permission_denied")) {
           wx.showToast({ title: "仅教练可发布报告", icon: "none" });
           return;

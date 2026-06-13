@@ -1,9 +1,10 @@
-﻿Component({
+Component({
   data: {
     selected: 0,
-    color: '#666',
-    selectedColor: '#1989fa',
-    list: []
+    color: '#c7ced6',
+    selectedColor: '#35c66b',
+    list: [],
+    showTabBar: true
   },
 
   attached() {
@@ -77,10 +78,10 @@
       } else if (userRole === 'admin') {
         tabBarList = [
           {
-            pagePath: '/pages/coach/community/manage/manage',
-            text: '社区论坛',
-            iconPath: '/images/icons/examples.png',
-            selectedIconPath: '/images/icons/examples-active.png'
+            pagePath: '/pages/coach/index/index',
+            text: '首页',
+            iconPath: '/images/icons/home.png',
+            selectedIconPath: '/images/icons/home-active.png'
           }
         ];
       } else if (userRole === 'coach') {
@@ -92,16 +93,16 @@
             selectedIconPath: '/images/icons/home-active.png'
           },
           {
-            pagePath: '/pages/coach/students/list/list',
-            text: '学生',
+            pagePath: '/pages/student/community/list/list',
+            text: '社区',
             iconPath: '/images/icons/examples.png',
             selectedIconPath: '/images/icons/examples-active.png'
           },
           {
-            pagePath: '/pages/coach/community/manage/manage',
-            text: '社区论坛',
-            iconPath: '/images/icons/goods.png',
-            selectedIconPath: '/images/icons/goods-active.png'
+            pagePath: '/pages/coach/students/list/list',
+            text: '学生',
+            iconPath: '/images/icons/examples.png',
+            selectedIconPath: '/images/icons/examples-active.png'
           },
           {
             pagePath: '/pages/coach/profile/profile',
@@ -123,7 +124,8 @@
       }
 
       this.setData({
-        list: tabBarList
+        list: tabBarList,
+        showTabBar: true
       });
     },
 
